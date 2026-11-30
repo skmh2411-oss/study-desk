@@ -50,10 +50,10 @@ export default defineConfig(({ command, mode }) => {
         registerType: "prompt",
         includeAssets: ["icon-192.png", "icon-512.png", "apple-touch-icon.png"],
         manifest: {
-          name: "Study Desk — 自分のための学習室",
+          name: "Study Desk",
           short_name: "Study Desk",
           lang: "ja",
-          description: "記録と復習を、ひとつの場所に。",
+          description: "学習時間・計画・ノート・暗記カードを管理",
           theme_color: "#172d45",
           background_color: "#f5f7fa",
           display: "standalone",

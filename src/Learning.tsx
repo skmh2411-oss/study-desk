@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { db, saveEntity, trashEntity } from "./db";
 import { SourceDetails } from "./SourceDetails";
+import { useActionFocus, useReturnPoint, useRevealOnChange } from "./navigation";
 import { referenceInstructions } from "./references";
 import { applyImport, type ImportPreview } from "./exchange";
 import {
@@ -200,7 +201,9 @@ const blankNote = (): Partial<Note> => ({
   source: "",
   verifiedOn: today(),
 });
-export function NotesView({ entities, onError }: Props) {
+export function NotesView({ entities, onError, registerLeave }: Props & {
+  registerLeave?: (guard: (() => Promise<boolean>) | null) => void;
+}) {
   const [query, setQuery] = useState(""),
     [selected, setSelected] = useState<string | null>(null),
     [draft, setDraft] = useState<Partial<Note> | null>(null),
@@ -216,6 +219,23 @@ export function NotesView({ entities, onError }: Props) {
   const notes = active(entities, "note") as Note[];
   const selectedNote = notes.find((n) => n.id === selected);
   const viewing = draft || selectedNote;
+  const [detailRef, showDetail] = useActionFocus<HTMLDivElement>();
+  const origin = useReturnPoint();
+  const canLeave = useCallback(async () => {
+    await queue.current;
+    return !failed.current || window.confirm("未保存の変更があります。画面を切り替えますか？");
+  }, []);
+  useEffect(() => {
+    registerLeave?.(canLeave);
+    return () => registerLeave?.(null);
+  }, [registerLeave, canLeave]);
+  const close = async () => {
+    if (!(await canLeave())) return;
+    setDraft(null);
+    setSelected(null);
+    setStatus("");
+    origin.restore();
+  };
   const persist = (next: Partial<Note>) => {
     setDraft(next);
     setStatus("保存中…");
@@ -264,25 +284,24 @@ export function NotesView({ entities, onError }: Props) {
       }
     });
   };
-  const create = async () => {
-    await queue.current;
+  const create = async (trigger?: HTMLElement) => {
+    if (!(await canLeave())) return;
+    if (!viewing) origin.capture(trigger);
     const next = blankNote();
     version.current = undefined;
     failed.current = false;
     draftId.current = next.id!;
     setSelected(next.id!);
     persist(next);
+    showDetail();
   };
-  const open = async (id: string) => {
-    await queue.current;
-    if (
-      failed.current &&
-      !window.confirm("未保存の変更があります。画面を切り替えますか？")
-    )
-      return;
+  const open = async (id: string, trigger?: HTMLElement) => {
+    if (!(await canLeave())) return;
+    origin.capture(trigger);
     setDraft(null);
     setSelected(id);
     setStatus("");
+    showDetail();
   };
   const edit = () => {
     if (selectedNote && confirmEdit()) {
@@ -291,6 +310,7 @@ export function NotesView({ entities, onError }: Props) {
       failed.current = false;
       setDraft({ ...selectedNote });
       setStatus("編集時に自動保存");
+      showDetail();
     }
   };
   const update = (v: Partial<Note>) => {
@@ -348,7 +368,7 @@ export function NotesView({ entities, onError }: Props) {
       update({ body: text[type] });
   };
   return (
-    <div className="stack">
+    <div className={`stack notes-view${viewing ? " has-note" : ""}`}>
       {recoveries.length > 0 && (
         <div className="panel stack">
           <h3>未保存の下書きがあります</h3>
@@ -381,6 +401,8 @@ export function NotesView({ entities, onError }: Props) {
                   draftId.current = copy.id;
                   setSelected(copy.id);
                   persist(copy);
+                  origin.capture();
+                  showDetail();
                   await queue.current;
                   if (!failed.current) {
                     localStorage.removeItem(r.key);
@@ -396,17 +418,16 @@ export function NotesView({ entities, onError }: Props) {
           ))}
         </div>
       )}
-      <div className="row">
+      <div className="row notes-heading">
         <div>
-          <p className="eyebrow">YOUR KNOWLEDGE</p>
           <h2>ノート</h2>
         </div>
-        <button className="primary" onClick={create}>
+        <button className="primary" data-focus-key="note-new" onClick={(e) => void create(e.currentTarget)}>
           <Plus size={18} />
           新規ノート
         </button>
       </div>
-      <div className="panel">
+      <div className="panel notes-search">
         <label className="search">
           <Search size={18} />
           <input
@@ -417,8 +438,8 @@ export function NotesView({ entities, onError }: Props) {
           />
         </label>
       </div>
-      <div className="learning-layout">
-        <div className="stack">
+      <div className="learning-layout notes-layout">
+        <div className="stack notes-list" aria-label="ノート一覧">
           {notes
             .filter((n) =>
               (n.title + n.body + n.tags.join(" "))
@@ -433,8 +454,9 @@ export function NotesView({ entities, onError }: Props) {
             .map((n) => (
               <button
                 key={n.id}
+                data-focus-key={`note:${n.id}`}
                 className={`panel note-list ${selected === n.id ? "selected" : ""}`}
-                onClick={() => open(n.id)}
+                onClick={(e) => void open(n.id, e.currentTarget)}
               >
                 <span className="row">
                   <strong>{n.title}</strong>
@@ -442,7 +464,7 @@ export function NotesView({ entities, onError }: Props) {
                 </span>
                 <span className="muted">
                   {n.body.replace(/[#*|]/g, "").slice(0, 76) ||
-                    "内容を記録しましょう"}
+                    "本文なし"}
                 </span>
                 <small>
                   {n.tags.join(" · ")}　{n.updatedAt.slice(0, 10)}
@@ -452,14 +474,18 @@ export function NotesView({ entities, onError }: Props) {
           {!notes.length && (
             <div className="panel empty">
               <BookOpen />
-              <h3>学びを、自分の言葉で。</h3>
-              <p>要点、原則と例外、公式をここにまとめましょう。</p>
+              <h3>ノートがありません</h3>
+              <p>「新規ノート」から作成できます。</p>
             </div>
           )}
         </div>
-        <div className="panel stack">
+        <div className="panel stack note-detail view-focus" ref={detailRef} tabIndex={-1} role="region" aria-label="選択したノート">
           {viewing ? (
             <>
+              <button className="text-button note-back" onClick={() => void close()}>
+                <ChevronLeft size={18} />ノート一覧に戻る
+              </button>
+              <h2>{draft ? "ノートを編集" : selectedNote?.title}</h2>
               <div className="row">
                 <span className="badge">
                   {draft ? "自動保存モード" : "ノート"}
@@ -480,6 +506,7 @@ export function NotesView({ entities, onError }: Props) {
                           await trashEntity(viewing.id!);
                           setSelected(null);
                           setDraft(null);
+                          origin.restore();
                         } catch (e) {
                           onError(e);
                         }
@@ -576,7 +603,6 @@ export function NotesView({ entities, onError }: Props) {
                 </>
               ) : (
                 <>
-                  <h2>{selectedNote?.title}</h2>
                   <SafeMarkdown>{selectedNote?.body || ""}</SafeMarkdown>
                   {selectedNote?.originalText && (
                     <details>
@@ -602,6 +628,7 @@ export function NotesView({ entities, onError }: Props) {
                   ))}
               </div>
               {!draft && status && <p role="status">{status}</p>}
+              <button className="secondary" onClick={() => void close()}>一覧に戻る</button>
             </>
           ) : (
             <div className="empty">
@@ -910,6 +937,13 @@ export function CardsView({ entities, onError, onBulk }: Props) {
     [typeFilter, setTypeFilter] = useState("all"),
     [status, setStatus] = useState("");
   const lock = useRef(false);
+  const [editorRef, showEditor] = useActionFocus<HTMLDivElement>();
+  const editorOrigin = useReturnPoint();
+  const reviewOrigin = useReturnPoint();
+  const reviewRef = useRef<HTMLDivElement>(null);
+  useRevealOnChange(ids ? index : null, reviewRef);
+  const closeEditor = () => { setDraft(null); editorOrigin.restore(); };
+  const closeReview = () => { setIds(null); reviewOrigin.restore(); };
   const available = reviewQueue(
     cards.filter(
       (c) => typeFilter === "all" || (c.cardType || "qa") === typeFilter,
@@ -926,7 +960,7 @@ export function CardsView({ entities, onError, onBulk }: Props) {
     }
     try {
       await saveEntity(draft as any, draft.version);
-      setDraft(null);
+      closeEditor();
       setStatus("カードを保存しました");
     } catch (e) {
       onError(e);
@@ -949,9 +983,9 @@ export function CardsView({ entities, onError, onBulk }: Props) {
   };
   if (ids)
     return (
-      <div className="stack">
+      <div className="stack view-focus" ref={reviewRef} tabIndex={-1}>
         <div className="row">
-          <button onClick={() => setIds(null)}>
+          <button onClick={closeReview}>
             <ChevronLeft size={18} />
             カード一覧
           </button>
@@ -1000,7 +1034,7 @@ export function CardsView({ entities, onError, onBulk }: Props) {
             <Check size={36} />
             <h2>今回の復習が終わりました</h2>
             <p>続ける場合は、もう一度復習を始めてください。</p>
-            <button className="primary" onClick={() => setIds(null)}>
+            <button className="primary" onClick={closeReview}>
               一覧に戻る
             </button>
           </div>
@@ -1011,14 +1045,16 @@ export function CardsView({ entities, onError, onBulk }: Props) {
     <div className="stack">
       <div className="row">
         <div>
-          <p className="eyebrow">SPACED REPETITION</p>
-          <h2>覚える、思い出す。</h2>
+          <h2>暗記カード</h2>
         </div>
         <button
           className="primary"
-          onClick={() => {
+          data-focus-key="card-new"
+          onClick={(e) => {
+            editorOrigin.capture(e.currentTarget);
             setDraft(blankCard());
             setStatus("");
+            showEditor();
           }}
         >
           <Plus size={18} />
@@ -1056,11 +1092,10 @@ export function CardsView({ entities, onError, onBulk }: Props) {
           <CardAssist entities={entities} onError={onError} />
         </div>
       )}
-      <div className="panel stack">
+      <div className="panel stack view-focus" tabIndex={-1} aria-label="復習の設定">
         <div className="row">
           <div>
-            <h3>今日の積み重ね</h3>
-            <p className="muted">FSRSで、忘れかける頃にもう一度。</p>
+            <h3>復習の設定</h3>
           </div>
           <Brain size={30} />
         </div>
@@ -1100,8 +1135,10 @@ export function CardsView({ entities, onError, onBulk }: Props) {
           </span>
           <button
             className="primary"
+            data-focus-key="card-review-start"
             disabled={!available.length}
-            onClick={() => {
+            onClick={(e) => {
+              reviewOrigin.capture(e.currentTarget);
               setIds(available.map((c) => c.id));
               setIndex(0);
               setReveal(false);
@@ -1112,10 +1149,10 @@ export function CardsView({ entities, onError, onBulk }: Props) {
         </div>
       </div>
       {draft && (
-        <div className="panel stack">
+        <div className="panel stack view-focus" ref={editorRef} tabIndex={-1} role="region" aria-label="カード編集画面">
           <div className="row">
             <h3>{draft.id ? "カード編集" : "新しいカード"}</h3>
-            <button onClick={() => setDraft(null)}>閉じる</button>
+            <button onClick={closeEditor}>閉じる</button>
           </div>
           <Classification
             entities={entities}
@@ -1229,10 +1266,13 @@ export function CardsView({ entities, onError, onBulk }: Props) {
               </details>
               <div className="row">
                 <button
-                  onClick={() => {
+                  data-focus-key={`card-edit:${c.id}`}
+                  onClick={(e) => {
                     if (confirmEdit()) {
+                      editorOrigin.capture(e.currentTarget);
                       setDraft({ ...c });
                       setStatus("");
+                      showEditor();
                     }
                   }}
                 >
@@ -1257,8 +1297,8 @@ export function CardsView({ entities, onError, onBulk }: Props) {
         {!cards.length && (
           <div className="panel empty">
             <Brain />
-            <h3>最初の1枚から始めましょう</h3>
-            <p>手動作成のほか、設定のChatGPT連携から一括取り込みできます。</p>
+            <h3>カードがありません</h3>
+            <p>「カード作成」または「GPTに相談」から追加できます。</p>
           </div>
         )}
       </div>
@@ -1301,6 +1341,13 @@ export function PracticeView({ entities, onError }: Props) {
     [qi, setQi] = useState(0),
     [response, setResponse] = useState<string | null>(null);
   const lock = useRef(false);
+  const [editorRef, showEditor] = useActionFocus<HTMLDivElement>();
+  const editorOrigin = useReturnPoint();
+  const quizOrigin = useReturnPoint();
+  const quizRef = useRef<HTMLDivElement>(null);
+  useRevealOnChange(quiz ? qi : null, quizRef);
+  const closeEditor = () => { setDraft(null); editorOrigin.restore(); };
+  const closeQuiz = () => { setQuiz(null); quizOrigin.restore(); };
   const total = attempts.reduce((s, a) => s + a.total, 0),
     correct = attempts.reduce((s, a) => s + a.correct, 0),
     current = questions.find((q) => q.id === quiz?.[qi]);
@@ -1340,7 +1387,7 @@ export function PracticeView({ entities, onError }: Props) {
         { ...draft, choices: draft.choices?.filter((c) => c.trim()) } as any,
         draft.version,
       );
-      setDraft(null);
+      closeEditor();
       setStatus("問題を保存しました");
     } catch (e) {
       onError(e);
@@ -1402,9 +1449,9 @@ export function PracticeView({ entities, onError }: Props) {
   };
   if (quiz)
     return (
-      <div className="stack">
+      <div className="stack view-focus" ref={quizRef} tabIndex={-1}>
         <div className="row">
-          <button onClick={() => setQuiz(null)}>演習一覧に戻る</button>
+          <button onClick={closeQuiz}>演習一覧に戻る</button>
           <span>
             {Math.min(qi + 1, quiz.length)} / {quiz.length}問
           </span>
@@ -1425,8 +1472,8 @@ export function PracticeView({ entities, onError }: Props) {
               <>
                 <h3>
                   {response === current.answer
-                    ? "正解です"
-                    : "もう一度確認しましょう"}
+                    ? "正解"
+                    : "不正解"}
                 </h3>
                 <p>正解：{current.answer}</p>
                 <SafeMarkdown>{current.explanation}</SafeMarkdown>
@@ -1446,7 +1493,7 @@ export function PracticeView({ entities, onError }: Props) {
           <div className="panel empty">
             <Check />
             <h2>小テスト完了</h2>
-            <button className="primary" onClick={() => setQuiz(null)}>
+            <button className="primary" onClick={closeQuiz}>
               結果を見る
             </button>
           </div>
@@ -1457,10 +1504,9 @@ export function PracticeView({ entities, onError }: Props) {
     <div className="stack">
       <div className="row">
         <div>
-          <p className="eyebrow">PRACTICE & INSIGHTS</p>
-          <h2>弱点と向き合う</h2>
+          <h2>問題演習</h2>
         </div>
-        <button className="primary" onClick={() => setDraft(blankQuestion())}>
+        <button className="primary" data-focus-key="question-new" onClick={(e) => { editorOrigin.capture(e.currentTarget); setDraft(blankQuestion()); showEditor(); }}>
           <Plus size={18} />
           問題を登録
         </button>
@@ -1551,10 +1597,10 @@ export function PracticeView({ entities, onError }: Props) {
         </button>
       </div>
       {draft && (
-        <div className="panel stack">
+        <div className="panel stack view-focus" ref={editorRef} tabIndex={-1} role="region" aria-label="問題編集画面">
           <div className="row">
             <h3>{draft.id ? "問題編集" : "問題を登録"}</h3>
-            <button onClick={() => setDraft(null)}>閉じる</button>
+            <button onClick={closeEditor}>閉じる</button>
           </div>
           <Classification
             entities={entities}
@@ -1646,8 +1692,10 @@ export function PracticeView({ entities, onError }: Props) {
       <div className="row">
         <h3>問題一覧</h3>
         <button
+          data-focus-key="quiz-start"
           disabled={!questions.length}
-          onClick={() => {
+          onClick={(e) => {
+            quizOrigin.capture(e.currentTarget);
             setQuiz(questions.map((q) => q.id));
             setQi(0);
             setResponse(null);
@@ -1670,8 +1718,13 @@ export function PracticeView({ entities, onError }: Props) {
           <div className="row">
             <button onClick={() => toCard(q)}>カードに変換</button>
             <button
-              onClick={() => {
-                if (confirmEdit()) setDraft({ ...q });
+              data-focus-key={`question-edit:${q.id}`}
+              onClick={(e) => {
+                if (confirmEdit()) {
+                  editorOrigin.capture(e.currentTarget);
+                  setDraft({ ...q });
+                  showEditor();
+                }
               }}
             >
               編集

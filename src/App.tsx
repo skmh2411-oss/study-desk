@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
   BookOpen,
@@ -60,6 +60,7 @@ import {
   type Flashcard,
 } from "./models";
 import { sessionsToCSV } from "./exchange";
+import { useActionFocus, useReturnPoint, useRevealOnChange } from "./navigation";
 const fmt = (m: number) => {
   const n = Math.round(m);
   return n >= 60 ? `${Math.floor(n / 60)}時間${n % 60}分` : `${n}分`;
@@ -169,10 +170,33 @@ export default function App() {
   const active = entities.filter((e) => !e.deletedAt);
   const prefs = useLiveQuery(() => getPreferences(), []) || defaultPreferences;
   const timer = useLiveQuery(() => db.timers.get("active"), []);
-  const [page, setPage] = useState("ホーム"),
+  const [page, setPageState] = useState("ホーム"),
     [settings, setSettings] = useState(false),
     [error, setError] = useState(""),
     [online, setOnline] = useState(navigator.onLine);
+  const [pageRef, showPage] = useActionFocus<HTMLElement>();
+  const settingsOrigin = useReturnPoint();
+  const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
+  const navigating = useRef(false);
+  const registerLeave = useCallback((guard: (() => Promise<boolean>) | null) => {
+    leaveGuard.current = guard;
+  }, []);
+  const setPage = async (next: string) => {
+    if (navigating.current) return;
+    navigating.current = true;
+    try {
+      if (next !== page && leaveGuard.current && !(await leaveGuard.current())) return;
+      setPageState(next);
+      setSettings(false);
+      showPage();
+    } finally {
+      navigating.current = false;
+    }
+  };
+  const closeSettings = () => {
+    setSettings(false);
+    settingsOrigin.restore();
+  };
   const onError = (e: unknown) =>
     setError(e instanceof Error ? e.message : String(e));
   useEffect(() => {
@@ -210,11 +234,8 @@ export default function App() {
           <span className="brand-icon">
             <BookOpen size={22} />
           </span>
-          <span>
-            Study Desk<small>自分のための学習室</small>
-          </span>
+          <span>Study Desk</span>
         </a>
-        <div className="nav-label">WORKSPACE</div>
         <nav>
           {menu.map(([name, Icon]) => (
             <button
@@ -224,7 +245,6 @@ export default function App() {
               }
               onClick={() => {
                 setPage(name);
-                setSettings(false);
               }}
             >
               <Icon size={20} />
@@ -236,7 +256,7 @@ export default function App() {
         <div className="sidebar-bottom">
           <ShieldCheck size={18} />
           <span>
-            学びは、あなたの手元に。<small>端末内に保存 · オフライン対応</small>
+            端末内に保存<small>オフライン対応</small>
           </span>
         </div>
       </aside>
@@ -263,27 +283,36 @@ export default function App() {
             <button
               className="icon-button"
               aria-label="設定"
-              onClick={() => setSettings(!settings)}
+              onClick={(e) => {
+                if (settings) closeSettings();
+                else {
+                  settingsOrigin.capture(e.currentTarget);
+                  setSettings(true);
+                  showPage();
+                }
+              }}
             >
               <Settings size={20} />
             </button>
             <span className="avatar">K</span>
           </div>
         </header>
-        <main>
+        <main className="view-focus" ref={pageRef} tabIndex={-1}>
           {error && (
-            <div className="error" role="alert">
+            <div className="error app-error" role="alert">
               {error}
               <button onClick={() => setError("")}>閉じる</button>
             </div>
           )}
-          {settings ? (
+          {settings && (
             <SettingsView
               entities={entities}
               onError={onError}
-              onClose={() => setSettings(false)}
+              onClose={closeSettings}
             />
-          ) : page === "ホーム" ? (
+          )}
+          <div className="page-content" hidden={settings}>
+          {page === "ホーム" ? (
             <Dashboard
               entities={active}
               onPage={setPage}
@@ -300,7 +329,7 @@ export default function App() {
           ) : page === "計画" ? (
             <PlanView entities={active} prefs={prefs} onError={onError} />
           ) : page === "ノート" ? (
-            <NotesView entities={active} onError={onError} />
+            <NotesView entities={active} onError={onError} registerLeave={registerLeave} />
           ) : page === "GPTに相談" ? (
             <div className="stack">
               <h1>GPTに相談</h1>
@@ -334,10 +363,10 @@ export default function App() {
               onBulk={() => setPage("GPTに相談")}
             />
           )}
+          </div>
         </main>
         <footer className="footer">
           <BookOpen size={14} /> Study Desk{" "}
-          <span>小さな積み重ねを、大きな力に。</span>
         </footer>
       </div>
       <nav className="mobile-nav">
@@ -347,7 +376,6 @@ export default function App() {
             className={page === name && !settings ? "selected" : ""}
             onClick={() => {
               setPage(name);
-              setSettings(false);
             }}
           >
             <Icon size={21} />
@@ -371,6 +399,7 @@ function Dashboard({
 }) {
   const [tab, setTab] = useState("概要"),
     [period, setPeriod] = useState(7);
+  const [tabRef, showTab] = useActionFocus<HTMLDivElement>();
   const sessions = entities.filter((e) => e.kind === "session") as Session[];
   const days: Record<string, number> = {};
   for (const s of sessions)
@@ -411,21 +440,18 @@ function Dashboard({
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">YOUR LEARNING, AT A GLANCE</p>
-          <h1>今日も、一歩ずつ。</h1>
+          <h1>ホーム</h1>
           <p className="muted">
             {new Intl.DateTimeFormat("ja-JP", {
               month: "long",
               day: "numeric",
               weekday: "long",
-            }).format(now)}{" "}
-            <span className="heading-divider">|</span>{" "}
-            自分のペースで、学びを積み重ねよう。
+            }).format(now)}
           </p>
         </div>
         <button className="primary" onClick={() => onPage("計測")}>
           <Play size={17} fill="currentColor" />
-          学習をはじめる
+          タイマーを開く
         </button>
       </div>
       <section
@@ -433,14 +459,13 @@ function Dashboard({
         aria-label="学習サポート"
       >
         <div>
-          <p className="eyebrow">STUDY SUPPORT</p>
-          <h2>相談と、まとめて学習準備</h2>
+          <h2>GPT連携</h2>
         </div>
         <button
           className="primary consultation-main"
           onClick={() => onPage("GPTに相談")}
         >
-          GPTに相談・会話から学習素材を取り込む
+          GPTに相談・取り込む
         </button>
         <div className="grid three">
           <button onClick={() => onPage("カード一括作成")}>
@@ -452,33 +477,34 @@ function Dashboard({
           <button onClick={() => onPage("参照サイト")}>参照サイトを登録</button>
         </div>
         <small className="muted">
-          GPTの会話から問題・ノートをまとめて移せます。JSON・Markdownで取り込み、確認して保存します。
+          会話から作成したカード・問題・ノートを取り込めます。
         </small>
       </section>
       <div className="tabs">
         <button
           className={tab === "概要" ? "active" : ""}
-          onClick={() => setTab("概要")}
+          onClick={() => { setTab("概要"); showTab(); }}
         >
           概要
         </button>
         <button
           className={tab === "分析・演習" ? "active" : ""}
-          onClick={() => setTab("分析・演習")}
+          onClick={() => { setTab("分析・演習"); showTab(); }}
         >
           <BarChart3 size={16} />
           分析・演習
         </button>
       </div>
+      <div ref={tabRef} tabIndex={-1} className="view-focus">
       {tab === "分析・演習" ? (
         <PracticeView entities={entities} onError={onError} />
       ) : (
         <>
           <div className="metrics">
             {[
-              ["今日の学習", days[today()] || 0, "今日の積み重ね", Timer],
+              ["今日の学習", days[today()] || 0, "本日の合計", Timer],
               ["今週の学習", weekTotal, "月曜日からの合計", CalendarDays],
-              ["今月の学習", monthTotal, "今月の積み重ね", BarChart3],
+              ["今月の学習", monthTotal, "月初からの合計", BarChart3],
               ["累計学習時間", total, "すべての学習記録", GraduationCap],
             ].map(([label, value, caption, Icon]) => {
               const I = Icon as typeof Timer;
@@ -503,8 +529,7 @@ function Dashboard({
             <section className="panel chart-panel">
               <div className="section-heading">
                 <div>
-                  <h2>学習のリズム</h2>
-                  <p className="muted">毎日の学習時間の推移</p>
+                  <h2>学習時間の推移</h2>
                 </div>
                 <select
                   aria-label="グラフ表示期間"
@@ -557,9 +582,6 @@ function Dashboard({
               </div>
               <div className="chart-legend">
                 <span className="square" /> 学習時間
-                <span className="muted">
-                  記録を重ねると、学習の傾向が見えてきます
-                </span>
               </div>
             </section>
             <section className="panel target-panel">
@@ -604,7 +626,7 @@ function Dashboard({
                       </div>
                       <h3>{t.title}</h3>
                       <div className="row spread muted">
-                        <span>{t.examDate || "自分のペースで学習"}</span>
+                        <span>{t.examDate || "試験日未設定"}</span>
                         <span>{Math.round(rate)}%</span>
                       </div>
                       <progress value={rate} max="100" />
@@ -617,11 +639,9 @@ function Dashboard({
               ) : (
                 <div className="empty compact">
                   <GraduationCap size={34} />
-                  <h3>最初の目標を決めよう</h3>
+                  <h3>学習対象がありません</h3>
                   <p>
-                    資格、大学の試験、英語など。
-                    <br />
-                    学びたいことを登録できます。
+                    資格・試験・科目を登録してください。
                   </p>
                   <button className="secondary" onClick={() => onPage("計画")}>
                     <Plus size={16} />
@@ -637,7 +657,6 @@ function Dashboard({
                     今日の学習タスク{" "}
                     <span className="count">{tasks.length}</span>
                   </h2>
-                  <p className="muted">今日取り組むことを、ひとつずつ。</p>
                 </div>
                 <button className="text-button" onClick={() => onPage("計画")}>
                   計画を見る
@@ -692,8 +711,7 @@ function Dashboard({
                 <Layers size={26} />
               </span>
               <div>
-                <span className="eyebrow">SPACED REPETITION</span>
-                <h2>復習で、記憶を確かに。</h2>
+                <h2>カードの復習</h2>
                 <p>
                   今日の復習カード <strong>{due}</strong> 枚
                 </p>
@@ -732,6 +750,7 @@ function Dashboard({
           </section>
         </>
       )}
+      </div>
     </>
   );
 }
@@ -861,9 +880,7 @@ function TimerView({
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">MAKE TIME FOR YOURSELF</p>
-          <h1>学習を記録する</h1>
-          <p className="muted">集中した時間を、確かな積み重ねに。</p>
+          <h1>学習タイマー</h1>
         </div>
         <button
           className="secondary"
@@ -972,9 +989,9 @@ function TimerView({
             ? timer.phase === "break"
               ? "休憩中（学習記録に含めません）"
               : timer.runningSince
-                ? "集中しています"
+                ? "計測中"
                 : "一時停止中"
-            : "今日の学びを、ここから。"}
+            : "開始待ち"}
         </p>
         {timer && timer.mode !== "stopwatch" && elapsed >= limit && (
           <div className="notice">
@@ -1064,7 +1081,7 @@ function TimerView({
               }
             >
               <Play size={19} />
-              計測を開始
+              タイマーを開く
             </button>
           ) : (
             <>
@@ -1200,7 +1217,7 @@ function TimerView({
         ) : (
           <div className="empty">
             <Timer size={30} />
-            <p>最初の学習を記録してみましょう。</p>
+            <p>学習記録がありません。</p>
           </div>
         )}
       </section>
@@ -1235,6 +1252,14 @@ function PlanView({
     [showForm, setShowForm] = useState(false),
     [preview, setPreview] = useState<PlanPreview | null>(null),
     [planPrefs, setPlanPrefs] = useState<Preferences>(prefs);
+  const [formRef, showEditor] = useActionFocus<HTMLFormElement>();
+  const formOrigin = useReturnPoint();
+  const previewRef = useRef<HTMLElement>(null);
+  useRevealOnChange(preview, previewRef);
+  const closeEditor = () => {
+    setShowForm(false);
+    formOrigin.restore();
+  };
   useEffect(() => setPlanPrefs(prefs), [prefs]);
   const target = targets.find((t) => t.id === (selected || targets[0]?.id));
   const subjects = entities.filter(
@@ -1245,7 +1270,8 @@ function PlanView({
       (e) => e.kind === "task" && e.targetId === target?.id,
     ) as Task[]
   ).sort((a, b) => a.date.localeCompare(b.date));
-  const open = (k: typeof kind, e?: Entity) => {
+  const open = (k: typeof kind, e?: Entity, trigger?: HTMLElement) => {
+    formOrigin.capture(trigger);
     setKind(k);
     setEdit(e || null);
     setForm(
@@ -1264,6 +1290,7 @@ function PlanView({
           },
     );
     setShowForm(true);
+    showEditor();
   };
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1282,7 +1309,7 @@ function PlanView({
       edit?.version,
     );
     if (kind === "target") setSelected(result.id);
-    setShowForm(false);
+    closeEditor();
   };
   const calculate = async () => {
     if (!target) throw new Error("学習対象を登録してください");
@@ -1304,13 +1331,12 @@ function PlanView({
     <>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">A CLEAR PATH FORWARD</p>
-          <h1>目標から、今日の一歩へ。</h1>
+          <h1>学習計画</h1>
           <p className="muted">
-            使える時間と理解度から、毎日の計画を作成します。
+            試験日・学習可能時間・習熟度から計画を作成します。
           </p>
         </div>
-        <button className="primary" onClick={() => open("target")}>
+        <button className="primary" onClick={(e) => open("target", undefined, e.currentTarget)}>
           <Plus size={18} />
           学習対象を追加
         </button>
@@ -1347,7 +1373,9 @@ function PlanView({
       )}
       {showForm && (
         <form
-          className="panel stack"
+          className="panel stack view-focus"
+          ref={formRef}
+          tabIndex={-1}
           onSubmit={(e) => run(() => save(e), onError)}
         >
           <div className="section-heading">
@@ -1362,7 +1390,7 @@ function PlanView({
             <button
               type="button"
               className="text-button"
-              onClick={() => setShowForm(false)}
+              onClick={closeEditor}
             >
               閉じる
             </button>
@@ -1370,7 +1398,6 @@ function PlanView({
           <label className="field">
             名前
             <input
-              autoFocus
               required
               maxLength={200}
               value={form.title}
@@ -1513,9 +1540,9 @@ function PlanView({
       {!target ? (
         <section className="panel empty">
           <GraduationCap size={40} />
-          <h2>学びたいことを登録しましょう</h2>
-          <p>試験日が未定でも、記録と復習はすぐに始められます。</p>
-          <button className="primary" onClick={() => open("target")}>
+          <h2>学習対象がありません</h2>
+          <p>学習対象を登録すると、科目と計画を設定できます。</p>
+          <button className="primary" onClick={(e) => open("target", undefined, e.currentTarget)}>
             最初の学習対象を登録
           </button>
         </section>
@@ -1533,7 +1560,7 @@ function PlanView({
             <div className="row">
               <button
                 className="secondary"
-                onClick={() => open("target", target)}
+                onClick={(e) => open("target", target, e.currentTarget)}
               >
                 編集
               </button>
@@ -1554,14 +1581,14 @@ function PlanView({
             </div>
           </div>
           <div className="row">
-            <button className="secondary" onClick={() => open("subject")}>
+            <button className="secondary" onClick={(e) => open("subject", undefined, e.currentTarget)}>
               <Plus size={16} />
               科目
             </button>
             <button
               className="secondary"
               disabled={!subjects.length}
-              onClick={() => open("unit")}
+              onClick={(e) => open("unit", undefined, e.currentTarget)}
             >
               <Plus size={16} />
               単元
@@ -1582,7 +1609,7 @@ function PlanView({
                     <button
                       className="icon-button"
                       aria-label={`${s.title}を編集`}
-                      onClick={() => open("subject", s)}
+                      onClick={(e) => open("subject", s, e.currentTarget)}
                     >
                       <Pencil size={17} />
                     </button>
@@ -1616,7 +1643,7 @@ function PlanView({
                         <button
                           className="icon-button"
                           aria-label={`${u.title}を編集`}
-                          onClick={() => open("unit", u)}
+                          onClick={(e) => open("unit", u, e.currentTarget)}
                         >
                           <Pencil size={16} />
                         </button>
@@ -1740,7 +1767,7 @@ function PlanView({
             </small>
           </section>
           {preview && (
-            <section className="panel stack">
+            <section className="panel stack view-focus" ref={previewRef} tabIndex={-1} aria-label="新しい計画案">
               <h2>新しい計画案</h2>
               <div className="grid three">
                 <div className="stat">

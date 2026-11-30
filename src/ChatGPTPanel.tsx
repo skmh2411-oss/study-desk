@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { useActionFocus } from "./navigation";
 import { db } from "./db";
 import { referenceInstructions } from "./references";
 import type { Entity, Kind } from "./models";
@@ -46,6 +47,7 @@ export function ChatGPTPanel({
     [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [promptRef, showPrompt] = useActionFocus<HTMLLabelElement>();
   const active = entities.filter((e) => !e.deletedAt),
     candidates = sharingCandidates(entities, selection),
     records = sharedRecords(entities, selection);
@@ -82,6 +84,7 @@ export function ChatGPTPanel({
     );
     setGeneratedSignature(signature);
     setConfirmed(false);
+    showPrompt();
     setMessage(
       "選択した内容を確認してからコピーしてください。自動送信は行いません。",
     );
@@ -314,7 +317,7 @@ export function ChatGPTPanel({
       </button>
       {prompt && (
         <>
-          <label className="field">
+          <label className="field view-focus" ref={promptRef} tabIndex={-1}>
             送信前の確認
             <textarea
               rows={12}
