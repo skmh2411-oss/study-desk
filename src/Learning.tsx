@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -17,7 +24,19 @@ import {
 } from "lucide-react";
 import { db, saveEntity, trashEntity } from "./db";
 import { SourceDetails } from "./SourceDetails";
-import { useActionFocus, useReturnPoint, useRevealOnChange } from "./navigation";
+import {
+  useActionFocus,
+  useReturnPoint,
+  useRevealOnChange,
+} from "./navigation";
+import {
+  UNCLASSIFIED,
+  cardScope,
+  scopedCards,
+  previewCardClassification,
+  applyCardClassification,
+  type CardClassificationPreview,
+} from "./cardScope";
 import { referenceInstructions } from "./references";
 import { applyImport, type ImportPreview } from "./exchange";
 import {
@@ -201,7 +220,11 @@ const blankNote = (): Partial<Note> => ({
   source: "",
   verifiedOn: today(),
 });
-export function NotesView({ entities, onError, registerLeave }: Props & {
+export function NotesView({
+  entities,
+  onError,
+  registerLeave,
+}: Props & {
   registerLeave?: (guard: (() => Promise<boolean>) | null) => void;
 }) {
   const [query, setQuery] = useState(""),
@@ -223,7 +246,10 @@ export function NotesView({ entities, onError, registerLeave }: Props & {
   const origin = useReturnPoint();
   const canLeave = useCallback(async () => {
     await queue.current;
-    return !failed.current || window.confirm("未保存の変更があります。画面を切り替えますか？");
+    return (
+      !failed.current ||
+      window.confirm("未保存の変更があります。画面を切り替えますか？")
+    );
   }, []);
   useEffect(() => {
     registerLeave?.(canLeave);
@@ -422,7 +448,11 @@ export function NotesView({ entities, onError, registerLeave }: Props & {
         <div>
           <h2>ノート</h2>
         </div>
-        <button className="primary" data-focus-key="note-new" onClick={(e) => void create(e.currentTarget)}>
+        <button
+          className="primary"
+          data-focus-key="note-new"
+          onClick={(e) => void create(e.currentTarget)}
+        >
           <Plus size={18} />
           新規ノート
         </button>
@@ -463,8 +493,7 @@ export function NotesView({ entities, onError, registerLeave }: Props & {
                   {n.bookmark && <Star size={16} />}
                 </span>
                 <span className="muted">
-                  {n.body.replace(/[#*|]/g, "").slice(0, 76) ||
-                    "本文なし"}
+                  {n.body.replace(/[#*|]/g, "").slice(0, 76) || "本文なし"}
                 </span>
                 <small>
                   {n.tags.join(" · ")}　{n.updatedAt.slice(0, 10)}
@@ -479,11 +508,21 @@ export function NotesView({ entities, onError, registerLeave }: Props & {
             </div>
           )}
         </div>
-        <div className="panel stack note-detail view-focus" ref={detailRef} tabIndex={-1} role="region" aria-label="選択したノート">
+        <div
+          className="panel stack note-detail view-focus"
+          ref={detailRef}
+          tabIndex={-1}
+          role="region"
+          aria-label="選択したノート"
+        >
           {viewing ? (
             <>
-              <button className="text-button note-back" onClick={() => void close()}>
-                <ChevronLeft size={18} />ノート一覧に戻る
+              <button
+                className="text-button note-back"
+                onClick={() => void close()}
+              >
+                <ChevronLeft size={18} />
+                ノート一覧に戻る
               </button>
               <h2>{draft ? "ノートを編集" : selectedNote?.title}</h2>
               <div className="row">
@@ -628,7 +667,9 @@ export function NotesView({ entities, onError, registerLeave }: Props & {
                   ))}
               </div>
               {!draft && status && <p role="status">{status}</p>}
-              <button className="secondary" onClick={() => void close()}>一覧に戻る</button>
+              <button className="secondary" onClick={() => void close()}>
+                一覧に戻る
+              </button>
             </>
           ) : (
             <div className="empty">
@@ -922,37 +963,279 @@ function CardAssist({ entities, onError }: Props) {
     </section>
   );
 }
+function CardFace({
+  card,
+  onError,
+  onGrade,
+  busy = false,
+  rating,
+}: {
+  card: Flashcard;
+  onError: Props["onError"];
+  onGrade?: (rating: number) => void;
+  busy?: boolean;
+  rating?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const answerId = useId();
+  const acknowledgement = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (rating) acknowledgement.current?.focus({ preventScroll: true });
+  }, [rating]);
+  return (
+    <>
+      <button
+        type="button"
+        className="card-face"
+        aria-expanded={open}
+        aria-controls={answerId}
+        aria-label={`${open ? "解答を閉じる" : "解答を見る"}：${card.question}`}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="card-face-label">問題</span>
+        <span className="card-question">{card.question}</span>
+        <span className="muted">
+          {open ? "タップして解答を閉じる" : "タップして解答を見る"}
+        </span>
+      </button>
+      {open && (
+        <div
+          id={answerId}
+          className="card-answer stack"
+          role="region"
+          aria-label="解答"
+        >
+          <span className="card-face-label">解答</span>
+          <SafeMarkdown>{card.answer}</SafeMarkdown>
+          {card.explanation && (
+            <div className="callout">
+              <SafeMarkdown>{card.explanation}</SafeMarkdown>
+            </div>
+          )}
+          {card.source && <p className="muted">出典：{card.source}</p>}
+          <SourceDetails record={card} onError={onError} />
+          {onGrade && !rating && (
+            <div className="rating-grid" aria-label="復習の評価">
+              {["忘れた", "難しい", "普通", "簡単"].map((label, i) => (
+                <button
+                  key={label}
+                  disabled={busy}
+                  onClick={() => onGrade(i + 1)}
+                  className={i === 2 ? "primary" : ""}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {rating && (
+        <p
+          className="notice view-focus"
+          role="status"
+          ref={acknowledgement}
+          tabIndex={-1}
+        >
+          記録済み：{["", "忘れた", "難しい", "普通", "簡単"][rating]}
+        </p>
+      )}
+    </>
+  );
+}
+
+type CardSession = {
+  id: number;
+  cards: Flashcard[];
+  ratings: Record<string, number>;
+};
 export function CardsView({ entities, onError, onBulk }: Props) {
-  const cards = asCards(entities),
-    prefs = useLiveQuery(() => db.settings.get("preferences"));
-  const [mode, setMode] = useState<ReviewMode>("due"),
-    [subject, setSubject] = useState(""),
-    [draft, setDraft] = useState<Partial<Flashcard> | null>(null),
-    [query, setQuery] = useState(""),
-    [ids, setIds] = useState<string[] | null>(null),
-    [index, setIndex] = useState(0),
-    [reveal, setReveal] = useState(false),
-    [busy, setBusy] = useState(false),
-    [assist, setAssist] = useState(false),
-    [typeFilter, setTypeFilter] = useState("all"),
-    [status, setStatus] = useState("");
+  const cards = asCards(entities);
+  const prefs = useLiveQuery(() => db.settings.get("preferences"));
+  const allCards = useLiveQuery(
+    () => db.records.where("kind").equals("card").toArray(),
+    [],
+    [],
+  ) as Flashcard[];
+  const targets = active(entities, "target");
+  const subjects = active(entities, "subject").filter((s) =>
+    targets.some((t) => t.id === s.targetId),
+  );
+  const [mode, setMode] = useState<ReviewMode>("due");
+  const [exam, setExam] = useState("");
+  const [subject, setSubject] = useState("");
+  const [draft, setDraft] = useState<Partial<Flashcard> | null>(null);
+  const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [display, setDisplay] = useState<"list" | "slides">("list");
+  const [browseIndex, setBrowseIndex] = useState(0);
+  const [session, setSession] = useState<CardSession | null>(null);
+  const [index, setIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [assist, setAssist] = useState(false);
+  const [status, setStatus] = useState("");
+  const [organizing, setOrganizing] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [assignment, setAssignment] = useState({ targetId: "", subjectId: "" });
+  const [classification, setClassification] =
+    useState<CardClassificationPreview | null>(null);
   const lock = useRef(false);
+  const sessionNumber = useRef(0);
+  const activeSession = useRef<number | null>(null);
+  const scopeId = useId();
   const [editorRef, showEditor] = useActionFocus<HTMLDivElement>();
   const editorOrigin = useReturnPoint();
   const reviewOrigin = useReturnPoint();
   const reviewRef = useRef<HTMLDivElement>(null);
-  useRevealOnChange(ids ? index : null, reviewRef);
-  const closeEditor = () => { setDraft(null); editorOrigin.restore(); };
-  const closeReview = () => { setIds(null); reviewOrigin.restore(); };
+  const [browseRef, showBrowse] = useActionFocus<HTMLElement>();
+  const classificationRef = useRef<HTMLDivElement>(null);
+  const [organizeRef, showOrganizer] = useActionFocus<HTMLElement>();
+  useRevealOnChange(classification, classificationRef);
+  const completed =
+    !!session && Object.keys(session.ratings).length === session.cards.length;
+  useRevealOnChange(
+    session
+      ? `${session.id}:${completed ? "done" : display === "slides" ? index : "list"}`
+      : null,
+    reviewRef,
+  );
+  const closeEditor = () => {
+    setDraft(null);
+    editorOrigin.restore();
+  };
+  const closeReview = () => {
+    activeSession.current = null;
+    setSession(null);
+    reviewOrigin.restore();
+  };
+  useEffect(() => {
+    setSelected(new Set());
+    setClassification(null);
+    setBrowseIndex(0);
+  }, [exam, subject, query, typeFilter]);
+  useEffect(() => {
+    if (exam && exam !== UNCLASSIFIED && !targets.some((t) => t.id === exam)) {
+      setExam("");
+      setSubject("");
+    }
+    if (
+      subject &&
+      subject !== UNCLASSIFIED &&
+      !subjects.some((s) => s.id === subject && (!exam || s.targetId === exam))
+    )
+      setSubject("");
+  }, [exam, subject, entities]);
+  const filtered = scopedCards(cards, entities, exam, subject).filter(
+    (c) =>
+      (typeFilter === "all" || (c.cardType || "qa") === typeFilter) &&
+      (c.question + c.answer + c.tags.join(" "))
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
+  const browsePosition = Math.min(
+    browseIndex,
+    Math.max(0, filtered.length - 1),
+  );
   const available = reviewQueue(
-    cards.filter(
-      (c) => typeFilter === "all" || (c.cardType || "qa") === typeFilter,
-    ),
+    filtered,
     mode,
     prefs?.dailyNewLimit ?? 20,
-    subject,
+    subject === UNCLASSIFIED ? "" : subject,
+    new Date(),
+    allCards.length ? allCards : cards,
   );
-  const current = cards.find((c) => c.id === ids?.[index]);
+  const current = session?.cards[index];
+  const visibleSubjects = subjects.filter((s) => !exam || s.targetId === exam);
+  const scopeTabs = [
+    {
+      id: "",
+      label: "すべて",
+      count: scopedCards(cards, entities, exam, "").length,
+    },
+    ...visibleSubjects.map((s) => ({
+      id: s.id,
+      label: exam
+        ? s.title || "科目"
+        : `${targets.find((t) => t.id === s.targetId)?.title} / ${s.title}`,
+      count: scopedCards(cards, entities, exam, s.id).length,
+    })),
+    {
+      id: UNCLASSIFIED,
+      label: "未分類",
+      count: scopedCards(cards, entities, exam, UNCLASSIFIED).length,
+    },
+  ];
+  const subjectTitle =
+    subject === UNCLASSIFIED
+      ? "未分類"
+      : subjects.find((s) => s.id === subject)?.title || "すべての科目";
+  const layoutButtons = (
+    <div
+      className="card-display-switch"
+      role="group"
+      aria-label="復習の表示方法"
+    >
+      {(
+        [
+          ["list", "一覧で復習"],
+          ["slides", "1問ずつ"],
+        ] as const
+      ).map(([value, label]) => (
+        <button
+          type="button"
+          key={value}
+          disabled={busy}
+          aria-pressed={display === value}
+          className={display === value ? "primary" : "secondary"}
+          onClick={() => {
+            setDisplay(value);
+            if (session && value === "slides")
+              setIndex(
+                Math.max(
+                  0,
+                  session.cards.findIndex((c) => !session.ratings[c.id]),
+                ),
+              );
+          }}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const grade = async (card: Flashcard, rating: number) => {
+    if (lock.current || !session || session.ratings[card.id]) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      await reviewCard(card.id, card.version, rating);
+      if (activeSession.current !== session.id) return;
+      const ratings: Record<string, number> = Object.assign(
+        Object.create(null),
+        session.ratings,
+        { [card.id]: rating },
+      );
+      setSession({ ...session, ratings });
+      if (display === "slides") {
+        const next = session.cards.findIndex(
+          (c, i) => i > index && !ratings[c.id],
+        );
+        setIndex(
+          next >= 0
+            ? next
+            : Math.max(
+                0,
+                session.cards.findIndex((c) => !ratings[c.id]),
+              ),
+        );
+      }
+    } catch (e) {
+      onError(e);
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
   const save = async () => {
     if (!draft?.question?.trim() || !draft.answer?.trim()) {
       setStatus("問題と解答を入力してください");
@@ -966,14 +1249,31 @@ export function CardsView({ entities, onError, onBulk }: Props) {
       onError(e);
     }
   };
-  const grade = async (r: number) => {
-    if (lock.current || !current) return;
+  const previewClassification = () => {
+    try {
+      setClassification(
+        previewCardClassification(
+          entities,
+          [...selected],
+          assignment.targetId,
+          assignment.subjectId,
+        ),
+      );
+    } catch (e) {
+      onError(e);
+    }
+  };
+  const applyClassification = async () => {
+    if (lock.current || !classification) return;
     lock.current = true;
     setBusy(true);
     try {
-      await reviewCard(current.id, current.version, r);
-      setIndex((i) => i + 1);
-      setReveal(false);
+      const count = await applyCardClassification(classification);
+      setClassification(null);
+      setSelected(new Set());
+      setOrganizing(false);
+      setStatus(`${count}枚の分類を変更しました`);
+      showBrowse();
     } catch (e) {
       onError(e);
     } finally {
@@ -981,78 +1281,88 @@ export function CardsView({ entities, onError, onBulk }: Props) {
       setBusy(false);
     }
   };
-  if (ids)
+  const subjectLabel = (card: Flashcard) => {
+    const scope = cardScope(card, entities);
+    return `${scope.target?.title || "試験未分類"} / ${scope.subject?.title || "科目未分類"}`;
+  };
+  if (session)
     return (
-      <div className="stack view-focus" ref={reviewRef} tabIndex={-1}>
-        <div className="row">
+      <div
+        className="stack view-focus"
+        ref={reviewRef}
+        tabIndex={-1}
+        aria-label="カードの復習"
+      >
+        <div className="row spread">
           <button onClick={closeReview}>
             <ChevronLeft size={18} />
             カード一覧
           </button>
           <span className="muted">
-            {Math.min(index + 1, ids.length)} / {ids.length}枚
+            {Object.keys(session.ratings).length} / {session.cards.length}{" "}
+            枚を評価
           </span>
         </div>
-        {current ? (
-          <div className="panel review-card stack">
-            <span className="badge">{modeLabels[mode]}</span>
-            <h2>{current.question}</h2>
-            {reveal ? (
-              <>
-                <SafeMarkdown>{current.answer}</SafeMarkdown>
-                {current.explanation && (
-                  <div className="callout">
-                    <SafeMarkdown>{current.explanation}</SafeMarkdown>
-                  </div>
-                )}
-                <p className="muted">出典：{current.source || "未登録"}</p>
-                <SourceDetails record={current} onError={onError} />
-                <div className="rating-grid">
-                  {["忘れた", "難しい", "普通", "簡単"].map((s, i) => (
-                    <button
-                      key={s}
-                      disabled={busy}
-                      onClick={() => grade(i + 1)}
-                      className={i === 2 ? "primary" : ""}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <button className="primary" onClick={() => setReveal(true)}>
-                解答を見る
-              </button>
-            )}
-            <small className="muted">
-              復習回数 {current.history.length} · 誤答 {current.fsrs.lapses}回
-            </small>
-          </div>
-        ) : (
+        {completed ? (
           <div className="panel empty">
             <Check size={36} />
             <h2>今回の復習が終わりました</h2>
-            <p>続ける場合は、もう一度復習を始めてください。</p>
             <button className="primary" onClick={closeReview}>
               一覧に戻る
             </button>
           </div>
+        ) : (
+          <>
+            {layoutButtons}
+            <p className="muted">
+              {subjectTitle} · {modeLabels[mode]}
+            </p>
+            {display === "slides" && (
+              <p className="muted">
+                {index + 1} / {session.cards.length} 枚
+              </p>
+            )}
+            {(display === "list"
+              ? session.cards
+              : current
+                ? [current]
+                : []
+            ).map((card) => (
+              <article
+                className="panel stack study-card"
+                key={`review:${session.id}:${card.id}`}
+              >
+                <p className="muted">{subjectLabel(card)}</p>
+                <CardFace
+                  card={card}
+                  onError={onError}
+                  busy={busy}
+                  rating={session.ratings[card.id]}
+                  onGrade={(rating) => void grade(card, rating)}
+                />
+              </article>
+            ))}
+          </>
         )}
       </div>
     );
   return (
-    <div className="stack">
-      <div className="row">
-        <div>
-          <h2>暗記カード</h2>
-        </div>
+    <div className="stack cards-view">
+      <div className="row spread">
+        <h2>暗記カード</h2>
         <button
           className="primary"
           data-focus-key="card-new"
           onClick={(e) => {
             editorOrigin.capture(e.currentTarget);
-            setDraft(blankCard());
+            const chosenSubject = subjects.find((s) => s.id === subject);
+            setDraft({
+              ...blankCard(),
+              targetId:
+                chosenSubject?.targetId ||
+                (targets.some((t) => t.id === exam) ? exam : ""),
+              subjectId: chosenSubject?.id || "",
+            });
             setStatus("");
             showEditor();
           }}
@@ -1061,95 +1371,255 @@ export function CardsView({ entities, onError, onBulk }: Props) {
           カード作成
         </button>
       </div>
-      {onBulk && (
-        <button className="primary" onClick={onBulk}>
-          GPT会話からカードを取り込む
-        </button>
-      )}
-      <label className="field">
-        カード種類で絞る
+      <Field title="試験・学習対象">
         <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
+          value={exam}
+          onChange={(e) => {
+            setExam(e.target.value);
+            setSubject("");
+          }}
         >
-          <option value="all">すべて</option>
-          <option value="qa">一問一答</option>
-          <option value="formula">計算式</option>
-          <option value="number">数値確認</option>
+          <option value="">すべての試験</option>
+          {targets.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.title}
+            </option>
+          ))}
+          <option value={UNCLASSIFIED}>試験未分類</option>
         </select>
-      </label>
-      <button
-        type="button"
-        className="secondary"
-        aria-expanded={assist}
-        aria-controls="card-assist"
-        onClick={() => setAssist(!assist)}
+      </Field>
+      <div className="subject-tabs" role="tablist" aria-label="科目">
+        {scopeTabs.map((tab, i) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            id={`${scopeId}-tab-${i}`}
+            aria-controls={`${scopeId}-panel`}
+            aria-selected={subject === tab.id}
+            tabIndex={subject === tab.id ? 0 : -1}
+            onClick={() => setSubject(tab.id)}
+            onKeyDown={(e) => {
+              const step =
+                e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+              if (!step && e.key !== "Home" && e.key !== "End") return;
+              e.preventDefault();
+              const next =
+                e.key === "Home"
+                  ? 0
+                  : e.key === "End"
+                    ? scopeTabs.length - 1
+                    : (i + step + scopeTabs.length) % scopeTabs.length;
+              setSubject(scopeTabs[next].id);
+              (
+                e.currentTarget.parentElement?.children[next] as HTMLElement
+              )?.focus();
+            }}
+          >
+            {tab.label}
+            <span className="count">{tab.count}</span>
+          </button>
+        ))}
+      </div>
+      <details className="card-tools">
+        <summary>検索・分類</summary>
+        <div className="grid card-filters">
+          <Field title="カードの種類">
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+            >
+              <option value="all">すべて</option>
+              <option value="qa">一問一答</option>
+              <option value="formula">計算式</option>
+              <option value="number">数値確認</option>
+            </select>
+          </Field>
+          <Field title="検索">
+            <input
+              aria-label="カードを検索"
+              placeholder="問題・解答・タグ"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </Field>
+        </div>
+        <button
+          className="secondary"
+          aria-expanded={organizing}
+          onClick={() => {
+            if (!organizing) showOrganizer();
+            setOrganizing(!organizing);
+            setClassification(null);
+            setSelected(new Set());
+          }}
+        >
+          まとめて分類
+        </button>
+      </details>
+      {layoutButtons}
+      <div
+        className="card-review-controls view-focus"
+        tabIndex={-1}
+        aria-label="復習の設定"
       >
-        GPTへ渡すカード依頼文（従来形式）
-      </button>
-      {assist && (
-        <div id="card-assist">
-          <CardAssist entities={entities} onError={onError} />
-        </div>
-      )}
-      <div className="panel stack view-focus" tabIndex={-1} aria-label="復習の設定">
-        <div className="row">
-          <div>
-            <h3>復習の設定</h3>
-          </div>
-          <Brain size={30} />
-        </div>
-        <div className="grid">
+        <details>
+          <summary>復習条件：{modeLabels[mode]}</summary>
           <Field title="出題モード">
             <select
               value={mode}
               onChange={(e) => setMode(e.target.value as ReviewMode)}
             >
-              {Object.entries(modeLabels).map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
+              {Object.entries(modeLabels).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
                 </option>
               ))}
             </select>
           </Field>
-          {mode === "subject" && (
-            <Field title="科目">
+          <p className="muted">
+            新規は全科目で1日{prefs?.dailyNewLimit ?? 20}
+            枚まで。解答を見るだけでは履歴に記録されません。
+          </p>
+        </details>
+        <button
+          className="primary"
+          data-focus-key="card-review-start"
+          disabled={
+            busy ||
+            !available.length ||
+            (mode === "subject" && (!subject || subject === UNCLASSIFIED))
+          }
+          onClick={(e) => {
+            reviewOrigin.capture(e.currentTarget);
+            activeSession.current = ++sessionNumber.current;
+            setSession({
+              id: activeSession.current,
+              cards: available.map((c) => structuredClone(c)),
+              ratings: Object.create(null),
+            });
+            setIndex(0);
+          }}
+        >
+          復習を始める
+        </button>
+      </div>
+      <p className="muted" role="status">
+        表示中 {filtered.length}枚 · 復習対象 {available.length}枚
+      </p>
+      {organizing && (
+        <section
+          className="panel stack view-focus"
+          ref={organizeRef}
+          tabIndex={-1}
+          aria-label="カードの一括分類"
+        >
+          <h3>分類するカードを選択</h3>
+          <p className="muted">
+            カードのチェックを付けて、分類先を選んでください。本文から分類を推測しません。
+          </p>
+          <div className="row">
+            <button
+              onClick={() => {
+                setSelected(new Set(filtered.map((c) => c.id)));
+                setClassification(null);
+              }}
+            >
+              絞り込み中のカードをすべて選択
+            </button>
+            <button
+              onClick={() => {
+                setSelected(new Set());
+                setClassification(null);
+              }}
+            >
+              選択を解除
+            </button>
+            <span>{selected.size}枚を選択</span>
+          </div>
+          <div className="grid">
+            <Field title="分類先の試験">
               <select
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                value={assignment.targetId}
+                onChange={(e) => {
+                  setAssignment({ targetId: e.target.value, subjectId: "" });
+                  setClassification(null);
+                }}
               >
-                <option value="">科目を選択</option>
-                {active(entities, "subject").map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
+                <option value="">選択してください</option>
+                {targets.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
                   </option>
                 ))}
               </select>
             </Field>
-          )}
-        </div>
-        <div className="row">
-          <span>
-            <strong>{available.length}</strong>枚のカード · 新規は1日{" "}
-            {prefs?.dailyNewLimit ?? 20}枚まで
-          </span>
+            <Field title="分類先の科目">
+              <select
+                value={assignment.subjectId}
+                disabled={!assignment.targetId}
+                onChange={(e) => {
+                  setAssignment({ ...assignment, subjectId: e.target.value });
+                  setClassification(null);
+                }}
+              >
+                <option value="">選択してください</option>
+                {subjects
+                  .filter((s) => s.targetId === assignment.targetId)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+          </div>
           <button
-            className="primary"
-            data-focus-key="card-review-start"
-            disabled={!available.length}
-            onClick={(e) => {
-              reviewOrigin.capture(e.currentTarget);
-              setIds(available.map((c) => c.id));
-              setIndex(0);
-              setReveal(false);
-            }}
+            disabled={!selected.size || !assignment.subjectId}
+            onClick={previewClassification}
           >
-            復習を始める
+            分類の変更案を確認
           </button>
-        </div>
-      </div>
+          {classification && (
+            <div
+              className="notice stack view-focus"
+              ref={classificationRef}
+              tabIndex={-1}
+              role="region"
+              aria-label="分類変更のプレビュー"
+            >
+              <strong>
+                {classification.cards.length}枚 → {classification.target.title}{" "}
+                / {classification.subject.title}
+              </strong>
+              <ul>
+                {classification.cards.map((c) => (
+                  <li key={c.id}>
+                    {c.question}：{c.from}
+                    {c.clearsUnit && "（変更先に対応しない単元の紐付けを解除）"}
+                  </li>
+                ))}
+              </ul>
+              <p>問題・解答・復習履歴は保持します。</p>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => void applyClassification()}
+              >
+                この内容で分類を変更
+              </button>
+            </div>
+          )}
+        </section>
+      )}
       {draft && (
-        <div className="panel stack view-focus" ref={editorRef} tabIndex={-1} role="region" aria-label="カード編集画面">
+        <div
+          className="panel stack view-focus"
+          ref={editorRef}
+          tabIndex={-1}
+          role="region"
+          aria-label="カード編集画面"
+        >
           <div className="row">
             <h3>{draft.id ? "カード編集" : "新しいカード"}</h3>
             <button onClick={closeEditor}>閉じる</button>
@@ -1157,7 +1627,7 @@ export function CardsView({ entities, onError, onBulk }: Props) {
           <Classification
             entities={entities}
             value={draft}
-            onChange={(v) => setDraft({ ...draft, ...v })}
+            onChange={(value) => setDraft({ ...draft, ...value })}
           />
           <Field title="問題">
             <textarea
@@ -1196,8 +1666,8 @@ export function CardsView({ entities, onError, onBulk }: Props) {
                   setDraft({ ...draft, importance: +e.target.value })
                 }
               >
-                {[1, 2, 3, 4, 5].map((v) => (
-                  <option key={v}>{v}</option>
+                {[1, 2, 3, 4, 5].map((value) => (
+                  <option key={value}>{value}</option>
                 ))}
               </select>
             </Field>
@@ -1208,100 +1678,167 @@ export function CardsView({ entities, onError, onBulk }: Props) {
               />
             </Field>
           </div>
-          <button className="primary" onClick={save}>
+          <button className="primary" onClick={() => void save()}>
             カードを保存
           </button>
         </div>
       )}
-      <p role="status" className="muted">
-        {status}
-      </p>
-      <label className="search">
-        <Search size={18} />
-        <input
-          aria-label="カードを検索"
-          placeholder="問題・解答・タグを検索"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </label>
-      <div className="stack">
-        {cards
-          .filter(
-            (c) => typeFilter === "all" || (c.cardType || "qa") === typeFilter,
-          )
-          .filter((c) =>
-            (c.question + c.answer + c.tags.join(" "))
-              .toLowerCase()
-              .includes(query.toLowerCase()),
-          )
-          .map((c) => (
-            <div className="panel stack" key={c.id}>
-              <div className="row">
-                <strong>{c.question}</strong>
-                <span className="badge">重要度 {c.importance}</span>
-              </div>
-              <p className="muted">
-                次回 {new Date(c.fsrs.due).toLocaleString("ja-JP")} · 復習{" "}
-                {c.history.length}回
-              </p>
-              <SourceDetails record={c} onError={onError} />
-              <details>
-                <summary>復習履歴（{c.history.length}回）</summary>
-                {c.history
-                  .slice()
-                  .reverse()
-                  .slice(0, 30)
-                  .map((h, i) => (
-                    <p key={i} className="muted">
-                      {new Date(h.at).toLocaleString("ja-JP")} ·{" "}
-                      {["", "忘れた", "難しい", "普通", "簡単"][h.rating]}
-                    </p>
-                  ))}
-                {c.history.length > 30 && (
-                  <small>
-                    直近30回を表示。全履歴はバックアップに保存されます。
-                  </small>
-                )}
-              </details>
-              <div className="row">
-                <button
-                  data-focus-key={`card-edit:${c.id}`}
-                  onClick={(e) => {
-                    if (confirmEdit()) {
-                      editorOrigin.capture(e.currentTarget);
-                      setDraft({ ...c });
-                      setStatus("");
-                      showEditor();
-                    }
-                  }}
-                >
-                  編集
-                </button>
-                <button
-                  className="danger"
-                  onClick={async () => {
-                    if (window.confirm("カードをゴミ箱に移動しますか？"))
-                      try {
-                        await trashEntity(c.id);
-                      } catch (e) {
-                        onError(e);
-                      }
-                  }}
-                >
-                  ゴミ箱
-                </button>
-              </div>
-            </div>
-          ))}
-        {!cards.length && (
-          <div className="panel empty">
-            <Brain />
-            <h3>カードがありません</h3>
-            <p>「カード作成」または「GPTに相談」から追加できます。</p>
+      {status && (
+        <p role="status" className="notice">
+          {status}
+        </p>
+      )}
+      <section
+        ref={browseRef}
+        tabIndex={-1}
+        className="stack view-focus"
+        role="tabpanel"
+        id={`${scopeId}-panel`}
+        aria-labelledby={`${scopeId}-tab-${scopeTabs.findIndex((t) => t.id === subject)}`}
+      >
+        {display === "slides" && filtered.length > 0 && (
+          <div className="row spread card-slide-navigation">
+            <button
+              disabled={browsePosition <= 0}
+              onClick={() => {
+                setBrowseIndex(browsePosition - 1);
+                showBrowse();
+              }}
+            >
+              前の問題
+            </button>
+            <span>
+              {browsePosition + 1} / {filtered.length}
+            </span>
+            <button
+              disabled={browsePosition >= filtered.length - 1}
+              onClick={() => {
+                setBrowseIndex(browsePosition + 1);
+                showBrowse();
+              }}
+            >
+              次の問題
+            </button>
           </div>
         )}
-      </div>
+        {(display === "list"
+          ? filtered
+          : filtered.slice(browsePosition, browsePosition + 1)
+        ).map((card) => (
+          <article
+            className="panel stack study-card"
+            key={`${display}:${card.id}`}
+          >
+            <div className="row spread">
+              <small className="muted">{subjectLabel(card)}</small>
+              <span className="badge">重要度 {card.importance}</span>
+            </div>
+            {organizing && (
+              <label className="row">
+                <input
+                  type="checkbox"
+                  aria-label={`分類する：${card.question}`}
+                  checked={selected.has(card.id)}
+                  onChange={(e) => {
+                    const next = new Set(selected);
+                    if (e.target.checked) next.add(card.id);
+                    else next.delete(card.id);
+                    setSelected(next);
+                    setClassification(null);
+                  }}
+                />
+                分類する
+              </label>
+            )}
+            <CardFace card={card} onError={onError} />
+            <details>
+              <summary>出典・復習履歴</summary>
+              <p className="muted">
+                次回 {new Date(card.fsrs.due).toLocaleString("ja-JP")} · 復習{" "}
+                {card.history.length}回
+              </p>
+              <SourceDetails record={card} onError={onError} />
+              {card.history
+                .slice()
+                .reverse()
+                .slice(0, 30)
+                .map((h, i) => (
+                  <p key={i} className="muted">
+                    {new Date(h.at).toLocaleString("ja-JP")} ·{" "}
+                    {["", "忘れた", "難しい", "普通", "簡単"][h.rating]}
+                  </p>
+                ))}
+              {card.history.length > 30 && (
+                <small>
+                  直近30回を表示。全履歴はバックアップに保存されます。
+                </small>
+              )}
+            </details>
+            <div className="row">
+              <button
+                data-focus-key={`card-edit:${card.id}`}
+                onClick={(e) => {
+                  if (confirmEdit()) {
+                    editorOrigin.capture(e.currentTarget);
+                    setDraft({ ...card });
+                    setStatus("");
+                    showEditor();
+                  }
+                }}
+              >
+                編集
+              </button>
+              <button
+                className="danger"
+                onClick={async () => {
+                  if (window.confirm("カードをゴミ箱に移動しますか？"))
+                    try {
+                      await trashEntity(card.id);
+                    } catch (e) {
+                      onError(e);
+                    }
+                }}
+              >
+                ゴミ箱
+              </button>
+            </div>
+          </article>
+        ))}
+        {!filtered.length && (
+          <div className="panel empty">
+            <Brain />
+            <h3>
+              {cards.length
+                ? "該当するカードがありません"
+                : "カードがありません"}
+            </h3>
+            <p>
+              {cards.length
+                ? "試験・科目・検索条件を変更してください。"
+                : "「カード作成」または「GPTに相談」から追加できます。"}
+            </p>
+          </div>
+        )}
+      </section>
+      {onBulk && (
+        <button className="secondary" onClick={onBulk}>
+          GPT会話からカードを取り込む
+        </button>
+      )}
+      <button
+        type="button"
+        className="secondary"
+        aria-expanded={assist}
+        aria-controls="card-assist"
+        onClick={() => setAssist(!assist)}
+      >
+        GPTへ渡すカード依頼文（従来形式）
+      </button>
+      {assist && (
+        <div id="card-assist">
+          <CardAssist entities={entities} onError={onError} />
+        </div>
+      )}
     </div>
   );
 }
@@ -1346,8 +1883,14 @@ export function PracticeView({ entities, onError }: Props) {
   const quizOrigin = useReturnPoint();
   const quizRef = useRef<HTMLDivElement>(null);
   useRevealOnChange(quiz ? qi : null, quizRef);
-  const closeEditor = () => { setDraft(null); editorOrigin.restore(); };
-  const closeQuiz = () => { setQuiz(null); quizOrigin.restore(); };
+  const closeEditor = () => {
+    setDraft(null);
+    editorOrigin.restore();
+  };
+  const closeQuiz = () => {
+    setQuiz(null);
+    quizOrigin.restore();
+  };
   const total = attempts.reduce((s, a) => s + a.total, 0),
     correct = attempts.reduce((s, a) => s + a.correct, 0),
     current = questions.find((q) => q.id === quiz?.[qi]);
@@ -1470,11 +2013,7 @@ export function PracticeView({ entities, onError }: Props) {
             ))}
             {response !== null && (
               <>
-                <h3>
-                  {response === current.answer
-                    ? "正解"
-                    : "不正解"}
-                </h3>
+                <h3>{response === current.answer ? "正解" : "不正解"}</h3>
                 <p>正解：{current.answer}</p>
                 <SafeMarkdown>{current.explanation}</SafeMarkdown>
                 <button
@@ -1506,7 +2045,15 @@ export function PracticeView({ entities, onError }: Props) {
         <div>
           <h2>問題演習</h2>
         </div>
-        <button className="primary" data-focus-key="question-new" onClick={(e) => { editorOrigin.capture(e.currentTarget); setDraft(blankQuestion()); showEditor(); }}>
+        <button
+          className="primary"
+          data-focus-key="question-new"
+          onClick={(e) => {
+            editorOrigin.capture(e.currentTarget);
+            setDraft(blankQuestion());
+            showEditor();
+          }}
+        >
           <Plus size={18} />
           問題を登録
         </button>
@@ -1597,7 +2144,13 @@ export function PracticeView({ entities, onError }: Props) {
         </button>
       </div>
       {draft && (
-        <div className="panel stack view-focus" ref={editorRef} tabIndex={-1} role="region" aria-label="問題編集画面">
+        <div
+          className="panel stack view-focus"
+          ref={editorRef}
+          tabIndex={-1}
+          role="region"
+          aria-label="問題編集画面"
+        >
           <div className="row">
             <h3>{draft.id ? "問題編集" : "問題を登録"}</h3>
             <button onClick={closeEditor}>閉じる</button>

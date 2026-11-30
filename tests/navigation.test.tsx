@@ -116,6 +116,10 @@ async function questions(count = 3) {
       ...scope,
     } as any);
 }
+function CardsHarness() {
+  const entities = useLiveQuery(() => db.records.toArray(), [], []);
+  return <CardsView entities={entities} onError={onError} />;
+}
 function NotesHarness() {
   const entities = useLiveQuery(() => db.records.toArray(), [], []);
   return <NotesView entities={entities} onError={onError} />;
@@ -375,12 +379,13 @@ describe("intentional navigation without changing learning data", () => {
     await cards(2);
     const data = await db.records.toArray();
     await render(<CardsView entities={data} onError={onError} />);
+    await click(button("1問ずつ"));
     position = 700;
     await click(button("復習を始める"));
     const first = document.activeElement;
     expect(first?.textContent).toContain("架空の問い");
     const count = revealed.length;
-    await click(button("解答を見る"));
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
     expect(revealed).toHaveLength(count);
     await click(button("普通"));
     expect(revealed.length).toBeGreaterThan(count);
@@ -601,5 +606,332 @@ describe("intentional navigation without changing learning data", () => {
     expect(document.activeElement).toBe(trigger);
     expect(position).toBe(550);
     expect(await db.records.count()).toBe(0);
+  });
+});
+
+function tab(label: string) {
+  const found = Array.from(
+    host.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+  ).find((t) => t.textContent?.startsWith(label));
+  if (!found) throw new Error(`Missing subject tab: ${label}`);
+  return found;
+}
+async function classifiedCards() {
+  for (const id of ["a", "b"]) {
+    await saveEntity({
+      kind: "target",
+      id: `exam-${id}`,
+      title: `架空試験${id}`,
+      goalMinutes: 60,
+    } as any);
+    await saveEntity({
+      kind: "subject",
+      id: `subject-${id}`,
+      title: "法務",
+      targetId: `exam-${id}`,
+    } as any);
+    await saveEntity({
+      kind: "card",
+      id: `scoped-${id}`,
+      question: `試験${id}の確認事項`,
+      answer: `試験${id}の答え`,
+      targetId: `exam-${id}`,
+      subjectId: `subject-${id}`,
+    } as any);
+  }
+  await saveEntity({
+    kind: "card",
+    id: "unassigned",
+    question: "未分類の確認事項",
+    answer: "未分類の答え",
+  } as any);
+}
+
+describe("card answers, subjects and review layouts", () => {
+  it("opens and closes an answer from the initial list without writing any record", async () => {
+    await cards(2);
+    const before = await db.records.toArray();
+    await render(<CardsHarness />);
+    expect(host.querySelector('[aria-label="解答"]')).toBeNull();
+    const face = host.querySelector<HTMLButtonElement>(".card-face")!;
+    await click(face);
+    expect(face.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[aria-label="解答"]')?.textContent).toContain(
+      "架空の答え0",
+    );
+    await click(face);
+    expect(host.querySelector('[aria-label="解答"]')).toBeNull();
+    expect(await db.records.toArray()).toEqual(before);
+  });
+
+  it("separates identically named subjects by exam and keeps unclassified cards visible", async () => {
+    await classifiedCards();
+    await render(<CardsHarness />);
+    expect(tab("架空試験a / 法務")).toBeTruthy();
+    expect(tab("架空試験b / 法務")).toBeTruthy();
+    await change(field("試験・学習対象"), "exam-a");
+    await click(tab("法務"));
+    expect(host.querySelectorAll(".card-face")).toHaveLength(1);
+    expect(host.querySelector(".card-question")?.textContent).toBe(
+      "試験aの確認事項",
+    );
+    await change(field("試験・学習対象"), "exam-b");
+    await click(tab("法務"));
+    expect(host.querySelector(".card-question")?.textContent).toBe(
+      "試験bの確認事項",
+    );
+    await change(field("試験・学習対象"), "");
+    await click(tab("未分類"));
+    expect(host.querySelector(".card-question")?.textContent).toBe(
+      "未分類の確認事項",
+    );
+    expect((await db.records.get("unassigned"))?.subjectId || "").toBe("");
+  });
+
+  it("supports keyboard navigation of subject tabs", async () => {
+    await classifiedCards();
+    await render(<CardsHarness />);
+    const first = tab("すべて");
+    first.focus();
+    await act(async () => {
+      first.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+    });
+    await flush();
+    expect(tab("架空試験a / 法務").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("架空試験a / 法務"));
+    expect(host.querySelector(".card-question")?.textContent).toBe(
+      "試験aの確認事項",
+    );
+  });
+
+  it("browses one question at a time without recording a review", async () => {
+    await cards(2);
+    const before = await db.records.toArray();
+    await render(<CardsHarness />);
+    await click(button("1問ずつ"));
+    expect(host.querySelectorAll(".card-face")).toHaveLength(1);
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    await click(button("次の問題"));
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い1",
+    );
+    expect(host.querySelector('[aria-label="解答"]')).toBeNull();
+    await click(button("前の問題"));
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い0",
+    );
+    expect(await db.records.toArray()).toEqual(before);
+  });
+
+  it("records each card once in a scrolling review without jumping to the top", async () => {
+    await cards(2);
+    await render(<CardsHarness />);
+    await click(button("復習を始める"));
+    const faces = host.querySelectorAll<HTMLButtonElement>(".card-face");
+    expect(faces).toHaveLength(2);
+    await click(faces[0]);
+    const count = revealed.length;
+    position = 620;
+    const normal = button("普通");
+    await act(async () => {
+      normal.click();
+      normal.click();
+    });
+    await flush();
+    expect(((await db.records.get("card-0")) as any).history).toHaveLength(1);
+    expect(revealed.length).toBe(count);
+    expect(position).toBe(620);
+    expect(host.textContent).toContain("記録済み：普通");
+    await click(faces[1]);
+    await click(button("簡単"));
+    expect(host.textContent).toContain("今回の復習が終わりました");
+    expect(((await db.records.get("card-1")) as any).history).toHaveLength(1);
+  });
+
+  it("advances the slideshow on evaluation and preserves progress when changing layouts", async () => {
+    await cards(2);
+    await render(<CardsHarness />);
+    await click(button("復習を始める"));
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    await click(button("普通"));
+    await click(button("1問ずつ"));
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い1",
+    );
+    expect(host.querySelector('[aria-label="解答"]')).toBeNull();
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    await click(button("難しい"));
+    expect(host.textContent).toContain("今回の復習が終わりました");
+    expect(((await db.records.get("card-0")) as any).history).toHaveLength(1);
+    expect(((await db.records.get("card-1")) as any).history).toHaveLength(1);
+  });
+
+  it("keeps the revealed question when a stale review is rejected", async () => {
+    await cards(1);
+    await render(<CardsHarness />);
+    await click(button("1問ずつ"));
+    await click(button("復習を始める"));
+    const card = await db.records.get("card-0");
+    await act(async () => {
+      await saveEntity(
+        { ...card!, answer: "別の画面で更新した答え" } as any,
+        card!.version,
+      );
+    });
+    await flush();
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    await click(button("普通"));
+    expect(onError).toHaveBeenCalled();
+    expect(((await db.records.get("card-0")) as any).history).toHaveLength(0);
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い0",
+    );
+    expect(host.querySelector('[aria-label="解答"]')).not.toBeNull();
+  });
+
+  it("honors the global daily cap even when another exam and card type are filtered out", async () => {
+    await classifiedCards();
+    const { defaultPreferences } = await import("../src/models");
+    const { reviewCard } = await import("../src/review");
+    await db.settings.put({ ...defaultPreferences, dailyNewLimit: 1 });
+    const first = await db.records.get("scoped-a");
+    await reviewCard(first!.id, first!.version, 3);
+    await render(<CardsHarness />);
+    await change(field("試験・学習対象"), "exam-b");
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "試験b",
+    );
+    expect(button("復習を始める").disabled).toBe(true);
+  });
+
+  it("previews bulk classification and changes only the selected card after approval", async () => {
+    await classifiedCards();
+    const before = await db.records.get("unassigned");
+    await render(<CardsHarness />);
+    await click(host.querySelector<HTMLElement>(".card-tools summary")!);
+    await click(button("まとめて分類"));
+    await click(
+      host.querySelector<HTMLInputElement>(
+        '[aria-label="分類する：未分類の確認事項"]',
+      )!,
+    );
+    await change(field("分類先の試験"), "exam-a");
+    await change(field("分類先の科目"), "subject-a");
+    await click(button("分類の変更案を確認"));
+    expect(document.activeElement).toBe(
+      host.querySelector('[aria-label="分類変更のプレビュー"]'),
+    );
+    expect(await db.records.get("unassigned")).toEqual(before);
+    await click(button("この内容で分類を変更"));
+    const after = (await db.records.get("unassigned")) as any;
+    expect(after.targetId).toBe("exam-a");
+    expect(after.subjectId).toBe("subject-a");
+    expect(after.question).toBe(before!.question);
+    expect(after.history).toEqual((before as any).history);
+    expect((await db.records.get("scoped-b"))?.subjectId).toBe("subject-b");
+  });
+
+  it("invalidates a classification preview after its destination changes", async () => {
+    await classifiedCards();
+    await render(<CardsHarness />);
+    await click(host.querySelector<HTMLElement>(".card-tools summary")!);
+    await click(button("まとめて分類"));
+    await click(button("絞り込み中のカードをすべて選択"));
+    await change(field("分類先の試験"), "exam-a");
+    await change(field("分類先の科目"), "subject-a");
+    await click(button("分類の変更案を確認"));
+    await change(field("分類先の試験"), "exam-b");
+    expect(
+      host.querySelector('[aria-label="分類変更のプレビュー"]'),
+    ).toBeNull();
+    expect((await db.records.get("unassigned"))?.subjectId || "").toBe("");
+  });
+
+  it("uses the selected exam and subject for a new card without changing existing cards", async () => {
+    await classifiedCards();
+    const before = await db.records.toArray();
+    await render(<CardsHarness />);
+    await change(field("試験・学習対象"), "exam-a");
+    await click(tab("法務"));
+    await click(button("カード作成"));
+    const editor = host.querySelector('[aria-label="カード編集画面"]')!;
+    expect((field("学習対象", editor) as HTMLSelectElement).value).toBe(
+      "exam-a",
+    );
+    expect((field("科目", editor) as HTMLSelectElement).value).toBe(
+      "subject-a",
+    );
+    expect(await db.records.toArray()).toEqual(before);
+  });
+
+  it("does not revive a closed session when an outstanding grade finishes", async () => {
+    await cards(2);
+    await render(<CardsHarness />);
+    await click(button("復習を始める"));
+    const review = await import("../src/review"),
+      realReview = review.reviewCard;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(review, "reviewCard").mockImplementationOnce(async (...args) => {
+      await held;
+      return realReview(...args);
+    });
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    await click(button("普通"));
+    expect(button("1問ずつ").disabled).toBe(true);
+    await click(button("カード一覧"));
+    expect(button("復習を始める").disabled).toBe(true);
+    await act(async () => {
+      release();
+      await held;
+    });
+    await flush();
+    expect(host.querySelector('[aria-label="カードの復習"]')).toBeNull();
+    expect(((await db.records.get("card-0")) as any).history).toHaveLength(1);
+    expect(button("復習を始める").disabled).toBe(false);
+    await click(button("復習を始める"));
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い1",
+    );
+  });
+
+  it("keeps a valid question visible after the last slide is removed", async () => {
+    await cards(2);
+    await render(<CardsHarness />);
+    await click(button("1問ずつ"));
+    await click(button("次の問題"));
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い1",
+    );
+    await click(button("ゴミ箱"));
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い0",
+    );
+    expect(button("次の問題").disabled).toBe(true);
+    expect(button("前の問題").disabled).toBe(true);
+  });
+
+  it("records cards with legacy prototype-like IDs without treating them as already reviewed", async () => {
+    for (const id of ["__proto__", "constructor"])
+      await saveEntity({
+        kind: "card",
+        id,
+        question: `架空の問い${id}`,
+        answer: "答え",
+      } as any);
+    await render(<CardsHarness />);
+    await click(button("復習を始める"));
+    const faces = host.querySelectorAll<HTMLButtonElement>(".card-face");
+    await click(faces[0]);
+    await click(button("普通"));
+    await click(faces[1]);
+    await click(button("普通"));
+    expect(host.textContent).toContain("今回の復習が終わりました");
+    for (const id of ["__proto__", "constructor"])
+      expect(((await db.records.get(id)) as any).history).toHaveLength(1);
   });
 });

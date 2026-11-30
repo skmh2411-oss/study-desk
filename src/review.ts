@@ -11,8 +11,9 @@ export function reviewQueue(
   dailyLimit: number,
   subjectId = "",
   now = new Date(),
+  allCards: Flashcard[] = cards,
 ) {
-  const introduced = cards.filter(
+  const introduced = allCards.filter(
     (c) =>
       c.history.length &&
       localDate(new Date(c.history[0].at)) === localDate(now),
