@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useActionFocus, useRevealOnChange } from "./navigation";
 import { ChatGPTPanel } from "./ChatGPTPanel";
 import { allowedSyncOrigin } from "./security";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -48,6 +49,11 @@ export function SettingsView({ entities, onError, onClose }: Props) {
     ReturnType<typeof previewImport>
   > | null>(null);
   const [message, setMessage] = useState("");
+  const [sectionRef, showSection] = useActionFocus<HTMLDivElement>();
+  const previewRef = useRef<HTMLDivElement>(null);
+  const messageRef = useRef<HTMLParagraphElement>(null);
+  useRevealOnChange(preview, previewRef);
+  useRevealOnChange(message, messageRef);
   const [config, setConfig] = useState<SyncConfig>(getSyncConfig);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -97,17 +103,18 @@ export function SettingsView({ entities, onError, onClose }: Props) {
           <button
             key={s}
             className={`button ${section === s ? "primary" : "secondary"}`}
-            onClick={() => setSection(s)}
+            onClick={() => { setSection(s); showSection(); }}
           >
             {s}
           </button>
         ))}
       </div>
       {message && (
-        <p role="status" className="notice">
+        <p role="status" className="notice view-focus" ref={messageRef} tabIndex={-1}>
           {message}
         </p>
       )}
+      <div className="stack view-focus" ref={sectionRef} tabIndex={-1} role="region" aria-label={section}>
       {section === "設定" && (
         <section className="panel stack">
           <h3>使いやすさ</h3>
@@ -247,7 +254,7 @@ export function SettingsView({ entities, onError, onClose }: Props) {
             内容を検証・プレビュー
           </button>
           {preview && (
-            <div className="stack">
+            <div className="stack view-focus" ref={previewRef} tabIndex={-1} role="region" aria-label="バックアップ復元のプレビュー">
               <p>
                 候補 {preview.records.length} 件 / 重複 {preview.duplicates} 件
                 / 競合 {preview.conflicts} 件
@@ -513,6 +520,7 @@ export function SettingsView({ entities, onError, onClose }: Props) {
           )}
         </section>
       )}
+      </div>
     </div>
   );
 }

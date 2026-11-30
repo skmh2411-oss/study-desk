@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { useActionFocus, useRevealOnChange } from "./navigation";
 import { db } from "./db";
 import type { CardType, Entity } from "./models";
 import type { ImportPreview } from "./exchange";
@@ -48,6 +49,11 @@ export function BulkStudio({
   const [filterType, setFilterType] = useState("all"),
     [find, setFind] = useState("");
   const sites = useLiveQuery(() => db.referenceSites.toArray(), [], []);
+  const [candidateRef, showCandidates] = useActionFocus<HTMLFieldSetElement>();
+  const previewRef = useRef<HTMLElement>(null);
+  const feedbackRef = useRef<HTMLParagraphElement>(null);
+  useRevealOnChange(preview, previewRef);
+  useRevealOnChange(message, feedbackRef);
   const lock = useRef(false),
     mounted = useRef(true);
   useEffect(() => {
@@ -126,6 +132,7 @@ export function BulkStudio({
         })),
       );
       invalidate();
+      showCandidates();
     } catch (e) {
       onError(e);
     }
@@ -133,7 +140,6 @@ export function BulkStudio({
   return (
     <div className="stack bulk-studio">
       <div>
-        <p className="eyebrow">YOUR STUDY MATERIALS</p>
         <h1>
           {initialKind === "question"
             ? "科目別・重要問題を取り込む"
@@ -347,7 +353,7 @@ export function BulkStudio({
       </fieldset>
       {busy && <p role="status">処理しています…</p>}
       {!!rows.length && (
-        <fieldset disabled={busy} className="panel stack">
+        <fieldset disabled={busy} className="panel stack view-focus" ref={candidateRef} tabIndex={-1}>
           <h2>候補を選んで修正する</h2>
           <p>
             全{rows.length}件・選択{chosen.length}件・登録外の出典{outside}件
@@ -586,7 +592,7 @@ export function BulkStudio({
         </fieldset>
       )}
       {preview && (
-        <section className="panel stack" aria-label="一括保存の最終確認">
+        <section className="panel stack view-focus" aria-label="一括保存の最終確認" ref={previewRef} tabIndex={-1}>
           <h2>保存前の最終確認</h2>
           <p>
             追加 {preview.records.length}件・重複 {preview.duplicates}件・競合{" "}
@@ -645,7 +651,7 @@ export function BulkStudio({
         </section>
       )}
       {message && (
-        <p role="status" className="notice">
+        <p role="status" className="notice view-focus" ref={feedbackRef} tabIndex={-1}>
           {message}
         </p>
       )}

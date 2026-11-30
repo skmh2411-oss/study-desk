@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { useActionFocus, useReturnPoint } from "./navigation";
 import {
   db,
   saveReferenceSite,
@@ -61,6 +62,9 @@ export function ReferenceManager({ entities, onError }: Props) {
   const [showTrash, setShowTrash] = useState(false);
   const [checkUrl, setCheckUrl] = useState("");
   const [checkTarget, setCheckTarget] = useState("");
+  const [formRef, showForm] = useActionFocus<HTMLFormElement>();
+  const [feedbackRef, showFeedback] = useActionFocus<HTMLParagraphElement>();
+  const origin = useReturnPoint();
   const activeSites = useMemo(
     () =>
       sites
@@ -82,6 +86,7 @@ export function ReferenceManager({ entities, onError }: Props) {
       cause instanceof Error ? cause.message : "参照先を保存できませんでした。",
     );
     onError(cause);
+    showFeedback();
   };
   const update = (changes: Partial<Draft>) => {
     setDraft((value) => ({ ...value, ...changes }));
@@ -115,6 +120,8 @@ export function ReferenceManager({ entities, onError }: Props) {
       setDraft(emptyDraft());
       setDirty(false);
       setStatus("参照先を保存しました。登録は内容の確認・検証を意味しません。");
+      if (draft.id) origin.restore();
+      else showFeedback();
     } catch (cause) {
       error(cause);
     } finally {
@@ -151,6 +158,7 @@ export function ReferenceManager({ entities, onError }: Props) {
       error(cause);
     } finally {
       setBusy(false);
+      showFeedback();
     }
   }
 
@@ -180,6 +188,7 @@ export function ReferenceManager({ entities, onError }: Props) {
       error(cause);
     } finally {
       setBusy(false);
+      showFeedback();
     }
   }
 
@@ -198,7 +207,7 @@ export function ReferenceManager({ entities, onError }: Props) {
       <p className="muted">
         登録は内容の検証済みを意味しません。サイトの自動巡回は行いません。登録した範囲でも、条文・資料の該当箇所と適用時点を確認してください。登録外の出典は「登録外」、参照先がない場合は「参照先未確認」として区別します。
       </p>
-      <form className="stack" onSubmit={save}>
+      <form className="stack view-focus" ref={formRef} tabIndex={-1} onSubmit={save}>
         <h4>{draft.id ? "参照先を編集" : "参照先を追加"}</h4>
         <fieldset className="stack" disabled={busy}>
           <div className="grid">
@@ -295,6 +304,7 @@ export function ReferenceManager({ entities, onError }: Props) {
                   setDraft(emptyDraft());
                   setDirty(false);
                   setStatus("");
+                origin.restore();
                 }}
               >
                 編集をやめる
@@ -303,7 +313,7 @@ export function ReferenceManager({ entities, onError }: Props) {
           </div>
         </fieldset>
       </form>
-      <p className="muted" role="status" aria-live="polite">
+      <p className="muted view-focus" ref={feedbackRef} tabIndex={-1} role="status" aria-live="polite">
         {status}
       </p>
       <div className="stack">
@@ -329,8 +339,9 @@ export function ReferenceManager({ entities, onError }: Props) {
             <div className="row">
               <button
                 type="button"
+                data-focus-key={`reference-edit:${site.id}`}
                 disabled={busy}
-                onClick={() => {
+                onClick={(event) => {
                   if (
                     dirty &&
                     !window.confirm(
@@ -339,6 +350,7 @@ export function ReferenceManager({ entities, onError }: Props) {
                   )
                     return;
                   setDirty(false);
+                  origin.capture(event.currentTarget);
                   setDraft({
                     id: site.id,
                     version: site.version,
@@ -351,6 +363,7 @@ export function ReferenceManager({ entities, onError }: Props) {
                   setStatus(
                     "変更を保存する前に確認します。別画面で更新された版は上書きしません。",
                   );
+                  showForm();
                 }}
               >
                 編集

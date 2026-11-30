@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { revealElement, useActionFocus, useRevealOnChange } from "./navigation";
 import { db, getPreferences, setPreferences } from "./db";
 import { decodeLearningBytes, type LearningDelivery } from "./learningFormats";
 import { type ImportPreview } from "./exchange";
@@ -45,6 +46,9 @@ export function ConversationTransfer({
   const inputFeedback = useRef<HTMLDivElement>(null),
     actionFeedback = useRef<HTMLDivElement>(null),
     scopeTouched = useRef(false);
+  const candidatesRef = useRef<HTMLFieldSetElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
+  const [promptRef, showPrompt] = useActionFocus<HTMLLabelElement>();
   const preferences = useLiveQuery(() => getPreferences(), []);
   useEffect(() => {
     if (!scopeTouched.current && preferences)
@@ -52,12 +56,13 @@ export function ConversationTransfer({
   }, [preferences, entities]);
   useEffect(() => {
     if (inputError || readStatus) {
-      inputFeedback.current?.focus({ preventScroll: true });
-      inputFeedback.current?.scrollIntoView({ block: "nearest" });
+      const candidates = candidatesRef.current;
+      revealElement(inputError || candidates?.disabled ? inputFeedback.current : candidates || inputFeedback.current);
     }
   }, [inputError, readStatus]);
   const [drafts, setDrafts] = useState<MaterialDraft[]>([]),
     [preview, setPreview] = useState<ImportPreview | null>(null);
+  useRevealOnChange(preview, previewRef);
   const [preparedScope, setPreparedScope] = useState<TransferScope | null>(
       null,
     ),
@@ -271,6 +276,7 @@ export function ConversationTransfer({
                 );
                 setGeneratedSignature(promptSignature);
                 setPromptApproved(false);
+                showPrompt();
               } catch (e) {
                 reportError(e);
               }
@@ -283,7 +289,7 @@ export function ConversationTransfer({
               <p className="muted">
                 指示文：{prompt.length}文字。選んだ種類の見本だけを含みます。
               </p>
-              <label className="field">
+              <label className="field view-focus" ref={promptRef} tabIndex={-1}>
                 GPTへ渡す依頼文
                 <textarea rows={9} readOnly value={prompt} />
               </label>
@@ -502,7 +508,7 @@ export function ConversationTransfer({
         </div>
       </fieldset>
       {!!drafts.length && (
-        <fieldset disabled={busy} className="stack">
+        <fieldset disabled={busy} className="stack view-focus" ref={candidatesRef} tabIndex={-1}>
           <legend>3．保存する素材を選ぶ・修正する</legend>
           <p role="status">
             候補 {drafts.length}件・選択 {selected.length}件（
@@ -764,8 +770,10 @@ export function ConversationTransfer({
       )}
       {preview && (
         <section
-          className="stack notice"
+          className="stack notice view-focus"
           aria-label="GPT素材の保存前プレビュー"
+          ref={previewRef}
+          tabIndex={-1}
         >
           <h3>4．確認して一括保存</h3>
           <p>
