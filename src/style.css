@@ -1661,4 +1661,51 @@ legend {
 .conversation-transfer fieldset { min-width: 0; }
 .conversation-transfer details { overflow-wrap: anywhere; }
 .conversation-transfer input[type=checkbox] { width: 20px; height: 20px; }
+
+/* Subject navigation and shared card faces; answers never require the editor. */
+.cards-view { gap: 14px; }
+.subject-tabs, .card-display-switch {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  min-width: 0;
+  padding: 3px 2px 6px;
+}
+.subject-tabs button { flex-shrink: 0; white-space: nowrap; border-color: var(--line); background: var(--surface); }
+.subject-tabs button[aria-selected="true"] { border-color: var(--navy); color: var(--navy); background: var(--tint); }
+.subject-tabs .count { margin-left: 4px; }
+.card-display-switch button { flex: 1; white-space: nowrap; }
+.card-review-controls { display: flex; gap: 12px; align-items: start; justify-content: space-between; }
+.card-review-controls > details { flex: 1; min-width: 0; }
+.card-review-controls > button { flex-shrink: 0; }
+.card-review-controls summary { padding: 10px 0; }
+.study-card { margin-bottom: 0; padding: 18px; text-align: left; }
+.card-face {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 154px;
+  padding: 20px;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.card-face[aria-expanded="true"] { border-color: var(--accent); }
+.card-face-label { font-size: .75rem; font-weight: 600; color: var(--muted); }
+.card-question { font-size: 1.1rem; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 650; }
+.card-answer { border-top: 1px solid var(--line); padding: 16px 4px 0; min-width: 0; }
+.card-answer .rating-grid { margin: 4px 0 0; }
+.card-slide-navigation { gap: 8px; }
+.card-slide-navigation > button { min-width: 88px; }
+@media (max-width: 650px) {
+  .card-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  .study-card { padding: 14px; }
+  .card-face { padding: 16px; }
+  .card-review-controls { flex-wrap: wrap; }
+  .cards-view .subject-tabs { margin-inline: -2px; }
+}
 .conversation-transfer summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
