@@ -54,11 +54,28 @@ import {
 } from "./models";
 import {
   createEmptyCard,
-  reviewCard,
   reviewQueue,
   type ReviewMode,
   asCards,
 } from "./review";
+import {
+  getStudyRun,
+  runComplete,
+  rated,
+  startCardRun,
+  resumeCardRun,
+  gradeInRun,
+  undoRunGrade,
+  setCardDisplay,
+  endStudyRun,
+  startQuizRun,
+  resumeQuizRun,
+  answerInRun,
+  nextQuizQuestion,
+  resumeMessage,
+  type CardRun,
+  type QuizRun,
+} from "./studyRuns";
 type Props = {
   entities: Entity[];
   onError: (e: unknown) => void;
@@ -83,6 +100,16 @@ export function SafeMarkdown({ children }: { children: string }) {
         rehypePlugins={[rehypeKatex]}
         skipHtml
         components={{
+          table: ({ children }) => (
+            <div
+              className="markdown-table-scroll"
+              role="region"
+              aria-label="表（横にスクロールできます）"
+              tabIndex={0}
+            >
+              <table>{children}</table>
+            </div>
+          ),
           img: ({ alt }) => (
             <span className="muted">
               [画像：{alt || "外部画像は自動読み込みしません"}]
@@ -232,6 +259,13 @@ export function NotesView({
     [draft, setDraft] = useState<Partial<Note> | null>(null),
     [status, setStatus] = useState(""),
     [template, setTemplate] = useState("free");
+  const [noteCard, setNoteCard] = useState<Partial<Flashcard> | null>(null);
+  const [noteCardBusy, setNoteCardBusy] = useState(false);
+  const noteCardLock = useRef(false);
+  const [noteCardRef, showNoteCard] = useActionFocus<HTMLDivElement>();
+  useEffect(() => {
+    setNoteCard(null);
+  }, [selected]);
   const queue = useRef(Promise.resolve()),
     version = useRef<number | undefined>(undefined),
     failed = useRef(false),
@@ -246,11 +280,20 @@ export function NotesView({
   const origin = useReturnPoint();
   const canLeave = useCallback(async () => {
     await queue.current;
+    if (noteCardLock.current) return false;
+    if (
+      noteCard &&
+      (noteCard.question || noteCard.answer) &&
+      !window.confirm(
+        "未保存のカードの下書きがあります。破棄して画面を切り替えますか？",
+      )
+    )
+      return false;
     return (
       !failed.current ||
       window.confirm("未保存の変更があります。画面を切り替えますか？")
     );
-  }, []);
+  }, [noteCard]);
   useEffect(() => {
     registerLeave?.(canLeave);
     return () => registerLeave?.(null);
@@ -344,41 +387,91 @@ export function NotesView({
   };
   useEffect(() => {
     const guard = (e: BeforeUnloadEvent) => {
-      if (failed.current || pending.current > 0) {
+      if (
+        failed.current ||
+        pending.current > 0 ||
+        noteCardLock.current ||
+        (noteCard && (noteCard.question || noteCard.answer))
+      ) {
         e.preventDefault();
         e.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", guard);
     return () => window.removeEventListener("beforeunload", guard);
-  }, []);
+  }, [noteCard]);
   async function makeCard(n: Partial<Note>) {
-    if (!n.body?.trim()) {
-      setStatus("カードを作成するには、ノートの本文を入力してください。");
+    if (noteCardLock.current) return;
+    if (noteCard) {
+      showNoteCard();
       return;
     }
+    const selection = window.getSelection();
+    const editor =
+      detailRef.current?.querySelector<HTMLTextAreaElement>(".editor");
+    const excerpt =
+      editor && editor.selectionEnd > editor.selectionStart
+        ? editor.value.slice(editor.selectionStart, editor.selectionEnd)
+        : selection?.anchorNode &&
+            selection.focusNode &&
+            detailRef.current?.contains(selection.anchorNode) &&
+            detailRef.current.contains(selection.focusNode)
+          ? selection.toString().trim()
+          : "";
+    await queue.current;
+    if (failed.current) {
+      setStatus("ノートの保存を確認してから作成してください。");
+      return;
+    }
+    setNoteCard({
+      ...blankCard(),
+      question: "",
+      answer: excerpt,
+      noteId: n.id,
+      targetId: n.targetId || "",
+      subjectId: n.subjectId || "",
+      unitId: n.unitId || "",
+      tags: n.tags || [],
+      importance: n.importance || 3,
+      source: n.source || "",
+    });
+    showNoteCard();
+  }
+  const saveNoteCard = async () => {
+    if (noteCardLock.current || !noteCard) return;
+    if (!noteCard.question?.trim() || !noteCard.answer?.trim()) {
+      setStatus(
+        "問題と解答を入力してください。1枚につき1つの論点に絞ってください。",
+      );
+      return;
+    }
+    noteCardLock.current = true;
+    setNoteCardBusy(true);
     try {
-      await queue.current;
-      await saveEntity({
-        kind: "card",
-        question: n.title?.trim() || "ノートの要点は？",
-        answer: n.body,
-        explanation: "",
-        targetId: n.targetId || "",
-        subjectId: n.subjectId || "",
-        unitId: n.unitId || "",
-        tags: n.tags || [],
-        importance: n.importance || 3,
-        source: n.source || "",
-        noteId: n.id,
-        fsrs: createEmptyCard(),
-        history: [],
-      } as any);
+      await db.transaction("rw", [db.records, db.outbox], async () => {
+        const note = await db.records.get(noteCard.noteId!);
+        if (!note || note.deletedAt || note.kind !== "note")
+          throw new Error("元のノートが見つかりません。");
+        const duplicate = asCards(
+          await db.records.where("kind").equals("card").toArray(),
+        ).some(
+          (c) =>
+            c.question.trim() === noteCard.question!.trim() &&
+            c.answer.trim() === noteCard.answer!.trim(),
+        );
+        if (duplicate)
+          throw new Error("同じ問題と解答のカードが既にあります。");
+        await saveEntity(noteCard as Flashcard);
+      });
+      setNoteCard(null);
       setStatus("ノートに紐づくカードを作成しました");
     } catch (e) {
       onError(e);
+    } finally {
+      noteCardLock.current = false;
+      setNoteCardBusy(false);
     }
-  }
+  };
   const applyTemplate = (type: string) => {
     setTemplate(type);
     const text: Record<string, string> = {
@@ -531,12 +624,17 @@ export function NotesView({
                 </span>
                 <div className="row">
                   {!draft && <button onClick={edit}>編集する</button>}
-                  <button onClick={() => makeCard(viewing)}>
+                  <button
+                    disabled={noteCardBusy}
+                    onClick={() => void makeCard(viewing)}
+                  >
                     カードにする
                   </button>
                   <button
                     className="danger"
+                    disabled={noteCardBusy}
                     onClick={async () => {
+                      if (!(await canLeave())) return;
                       if (
                         window.confirm("このノートをゴミ箱に移動しますか？")
                       ) {
@@ -656,6 +754,60 @@ export function NotesView({
                     {selectedNote?.verifiedOn || "未登録"}
                   </p>
                 </>
+              )}
+              {noteCard && (
+                <div
+                  className="panel stack view-focus"
+                  ref={noteCardRef}
+                  tabIndex={-1}
+                  aria-label="ノートからカードの下書き"
+                >
+                  <h3>カードの下書き</h3>
+                  <p className="muted">
+                    1枚につき1つの論点。本文を選択して開くと解答欄に入ります。保存前に内容を確認してください。
+                  </p>
+                  <Field title="カードの問題">
+                    <textarea
+                      disabled={noteCardBusy}
+                      value={noteCard.question || ""}
+                      onChange={(e) =>
+                        setNoteCard({ ...noteCard, question: e.target.value })
+                      }
+                    />
+                  </Field>
+                  <Field title="カードの解答">
+                    <textarea
+                      disabled={noteCardBusy}
+                      value={noteCard.answer || ""}
+                      onChange={(e) =>
+                        setNoteCard({ ...noteCard, answer: e.target.value })
+                      }
+                    />
+                  </Field>
+                  <div className="row">
+                    <button
+                      className="primary"
+                      disabled={noteCardBusy}
+                      onClick={() => void saveNoteCard()}
+                    >
+                      確認してカードを保存
+                    </button>
+                    <button
+                      disabled={noteCardBusy}
+                      onClick={() => {
+                        if (
+                          (!noteCard.question && !noteCard.answer) ||
+                          window.confirm(
+                            "カードの下書きを閉じますか？未保存の入力は残りません。",
+                          )
+                        )
+                          setNoteCard(null);
+                      }}
+                    >
+                      下書きを閉じる
+                    </button>
+                  </div>
+                </div>
               )}
               <div className="row">
                 {asCards(entities)
@@ -1007,13 +1159,6 @@ function CardFace({
         >
           <span className="card-face-label">解答</span>
           <SafeMarkdown>{card.answer}</SafeMarkdown>
-          {card.explanation && (
-            <div className="callout">
-              <SafeMarkdown>{card.explanation}</SafeMarkdown>
-            </div>
-          )}
-          {card.source && <p className="muted">出典：{card.source}</p>}
-          <SourceDetails record={card} onError={onError} />
           {onGrade && !rating && (
             <div className="rating-grid" aria-label="復習の評価">
               {["忘れた", "難しい", "普通", "簡単"].map((label, i) => (
@@ -1028,6 +1173,16 @@ function CardFace({
               ))}
             </div>
           )}
+          <details>
+            <summary>解説・出典</summary>
+            {card.explanation && (
+              <div className="callout">
+                <SafeMarkdown>{card.explanation}</SafeMarkdown>
+              </div>
+            )}
+            {card.source && <p className="muted">出典：{card.source}</p>}
+            <SourceDetails record={card} onError={onError} />
+          </details>
         </div>
       )}
       {rating && (
@@ -1044,11 +1199,6 @@ function CardFace({
   );
 }
 
-type CardSession = {
-  id: number;
-  cards: Flashcard[];
-  ratings: Record<string, number>;
-};
 export function CardsView({ entities, onError, onBulk }: Props) {
   const cards = asCards(entities);
   const prefs = useLiveQuery(() => db.settings.get("preferences"));
@@ -1069,7 +1219,7 @@ export function CardsView({ entities, onError, onBulk }: Props) {
   const [typeFilter, setTypeFilter] = useState("all");
   const [display, setDisplay] = useState<"list" | "slides">("list");
   const [browseIndex, setBrowseIndex] = useState(0);
-  const [session, setSession] = useState<CardSession | null>(null);
+  const [session, setSession] = useState<CardRun | null>(null);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [assist, setAssist] = useState(false);
@@ -1080,8 +1230,16 @@ export function CardsView({ entities, onError, onBulk }: Props) {
   const [classification, setClassification] =
     useState<CardClassificationPreview | null>(null);
   const lock = useRef(false);
-  const sessionNumber = useRef(0);
-  const activeSession = useRef<number | null>(null);
+  const activeSession = useRef<string | null>(null);
+  const savedRun = useLiveQuery(() => getStudyRun("cards"), []);
+  const [batchSize, setBatchSize] = useState(0);
+  const pendingRun = savedRun && !runComplete(savedRun) ? savedRun : undefined;
+  useEffect(
+    () => () => {
+      activeSession.current = null;
+    },
+    [],
+  );
   const scopeId = useId();
   const [editorRef, showEditor] = useActionFocus<HTMLDivElement>();
   const editorOrigin = useReturnPoint();
@@ -1091,8 +1249,7 @@ export function CardsView({ entities, onError, onBulk }: Props) {
   const classificationRef = useRef<HTMLDivElement>(null);
   const [organizeRef, showOrganizer] = useActionFocus<HTMLElement>();
   useRevealOnChange(classification, classificationRef);
-  const completed =
-    !!session && Object.keys(session.ratings).length === session.cards.length;
+  const completed = !!session && runComplete(session);
   useRevealOnChange(
     session
       ? `${session.id}:${completed ? "done" : display === "slides" ? index : "list"}`
@@ -1177,7 +1334,7 @@ export function CardsView({ entities, onError, onBulk }: Props) {
     >
       {(
         [
-          ["list", "一覧で復習"],
+          ["list", "一覧表示"],
           ["slides", "1問ずつ"],
         ] as const
       ).map(([value, label]) => (
@@ -1188,14 +1345,17 @@ export function CardsView({ entities, onError, onBulk }: Props) {
           aria-pressed={display === value}
           className={display === value ? "primary" : "secondary"}
           onClick={() => {
-            setDisplay(value);
-            if (session && value === "slides")
-              setIndex(
-                Math.max(
-                  0,
-                  session.cards.findIndex((c) => !session.ratings[c.id]),
-                ),
-              );
+            if (!session) {
+              setDisplay(value);
+              return;
+            }
+            void runAction(async () => {
+              const next = await setCardDisplay(session, value);
+              if (activeSession.current !== session.id) return;
+              setSession(next);
+              setDisplay(value);
+              setIndex(next.index);
+            });
           }}
         >
           {label}
@@ -1203,38 +1363,45 @@ export function CardsView({ entities, onError, onBulk }: Props) {
       ))}
     </div>
   );
-  const grade = async (card: Flashcard, rating: number) => {
-    if (lock.current || !session || session.ratings[card.id]) return;
+  const runAction = async (action: () => Promise<void>) => {
+    if (lock.current) return;
     lock.current = true;
     setBusy(true);
     try {
-      await reviewCard(card.id, card.version, rating);
-      if (activeSession.current !== session.id) return;
-      const ratings: Record<string, number> = Object.assign(
-        Object.create(null),
-        session.ratings,
-        { [card.id]: rating },
-      );
-      setSession({ ...session, ratings });
-      if (display === "slides") {
-        const next = session.cards.findIndex(
-          (c, i) => i > index && !ratings[c.id],
-        );
-        setIndex(
-          next >= 0
-            ? next
-            : Math.max(
-                0,
-                session.cards.findIndex((c) => !ratings[c.id]),
-              ),
-        );
-      }
+      await action();
     } catch (e) {
       onError(e);
     } finally {
       lock.current = false;
       setBusy(false);
     }
+  };
+  const grade = async (card: Flashcard, rating: number) => {
+    if (!session || rated(session, card.id)) return;
+    await runAction(async () => {
+      const next = await gradeInRun(session, card, rating);
+      if (activeSession.current !== session.id) return;
+      setSession(next);
+      setIndex(next.index);
+    });
+  };
+  const openRun = (next: CardRun) => {
+    activeSession.current = next.id;
+    setSession(next);
+    setIndex(next.index);
+    setDisplay(next.display);
+    setExam(next.exam);
+    setSubject(next.subject);
+    setMode(next.mode);
+  };
+  const resume = (trigger: HTMLElement) => {
+    reviewOrigin.capture(trigger);
+    void runAction(async () => {
+      if (!pendingRun) return;
+      const result = await resumeCardRun(pendingRun.id);
+      setStatus(resumeMessage(result.changed, result.removed));
+      openRun(result.run);
+    });
   };
   const save = async () => {
     if (!draft?.question?.trim() || !draft.answer?.trim()) {
@@ -1303,6 +1470,32 @@ export function CardsView({ entities, onError, onBulk }: Props) {
             枚を評価
           </span>
         </div>
+        <p className="muted" role="status">
+          {status ||
+            "評価は1枚ずつ保存されます。中断しても続きから再開できます。"}
+        </p>
+        {session.undo && (
+          <button
+            disabled={busy}
+            onClick={() => {
+              if (
+                !window.confirm(
+                  "直前の評価1件を取り消し、復習予定を評価前に戻しますか？",
+                )
+              )
+                return;
+              void runAction(async () => {
+                const next = await undoRunGrade(session);
+                if (activeSession.current !== session.id) return;
+                setSession(next);
+                setIndex(next.index);
+                setStatus("直前の評価を取り消しました。");
+              });
+            }}
+          >
+            直前の評価を取り消す
+          </button>
+        )}
         {completed ? (
           <div className="panel empty">
             <Check size={36} />
@@ -1337,7 +1530,7 @@ export function CardsView({ entities, onError, onBulk }: Props) {
                   card={card}
                   onError={onError}
                   busy={busy}
-                  rating={session.ratings[card.id]}
+                  rating={rated(session, card.id)}
                   onGrade={(rating) => void grade(card, rating)}
                 />
               </article>
@@ -1482,28 +1675,74 @@ export function CardsView({ entities, onError, onBulk }: Props) {
             枚まで。解答を見るだけでは履歴に記録されません。
           </p>
         </details>
+        <Field title="1回の復習枚数">
+          <select
+            value={batchSize}
+            onChange={(e) => setBatchSize(Number(e.target.value))}
+          >
+            <option value={0}>対象の全カード</option>
+            <option value={5}>5枚</option>
+            <option value={10}>10枚</option>
+            <option value={20}>20枚</option>
+          </select>
+        </Field>
         <button
           className="primary"
           data-focus-key="card-review-start"
           disabled={
             busy ||
-            !available.length ||
-            (mode === "subject" && (!subject || subject === UNCLASSIFIED))
+            (!pendingRun &&
+              (!available.length ||
+                (mode === "subject" && (!subject || subject === UNCLASSIFIED))))
           }
           onClick={(e) => {
+            if (pendingRun) {
+              resume(e.currentTarget);
+              return;
+            }
             reviewOrigin.capture(e.currentTarget);
-            activeSession.current = ++sessionNumber.current;
-            setSession({
-              id: activeSession.current,
-              cards: available.map((c) => structuredClone(c)),
-              ratings: Object.create(null),
+            void runAction(async () => {
+              openRun(
+                await startCardRun(
+                  available,
+                  { display, mode, exam, subject },
+                  batchSize,
+                ),
+              );
+              setStatus("");
             });
-            setIndex(0);
           }}
         >
-          復習を始める
+          {pendingRun ? "復習の続きから再開" : "評価を記録して復習"}
         </button>
       </div>
+      {pendingRun && (
+        <section className="notice stack" aria-label="中断した復習">
+          <span>
+            中断した復習：{Object.keys(pendingRun.ratings).length} /{" "}
+            {pendingRun.cards.length}
+            枚を評価済み。再開すると中断時の科目・条件に戻ります。
+          </span>
+          <button
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  "中断中の出題リストを終了しますか？保存済みの評価は残ります。",
+                )
+              )
+                void runAction(async () => {
+                  await endStudyRun(pendingRun);
+                });
+            }}
+          >
+            出題リストを終了
+          </button>
+        </section>
+      )}
+      <p className="muted">
+        閲覧：問題をタップすると解答を表示します。評価・復習予定は変更しません。
+      </p>
       <p className="muted" role="status">
         表示中 {filtered.length}枚 · 復習対象 {available.length}枚
       </p>
@@ -1874,9 +2113,21 @@ export function PracticeView({ entities, onError }: Props) {
       cause: "知識不足",
     }),
     [status, setStatus] = useState(""),
-    [quiz, setQuiz] = useState<string[] | null>(null),
-    [qi, setQi] = useState(0),
-    [response, setResponse] = useState<string | null>(null);
+    [quiz, setQuiz] = useState<QuizRun | null>(null);
+  const qi = quiz?.index || 0;
+  const response = quiz?.response ?? null;
+  const savedQuiz = useLiveQuery(() => getStudyRun("quiz"), []);
+  const pendingQuiz =
+    savedQuiz && !runComplete(savedQuiz) ? savedQuiz : undefined;
+  const [quizSize, setQuizSize] = useState(0);
+  const [quizBusy, setQuizBusy] = useState(false);
+  const activeQuiz = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      activeQuiz.current = null;
+    },
+    [],
+  );
   const lock = useRef(false);
   const [editorRef, showEditor] = useActionFocus<HTMLDivElement>();
   const editorOrigin = useReturnPoint();
@@ -1888,12 +2139,13 @@ export function PracticeView({ entities, onError }: Props) {
     editorOrigin.restore();
   };
   const closeQuiz = () => {
+    activeQuiz.current = null;
     setQuiz(null);
     quizOrigin.restore();
   };
   const total = attempts.reduce((s, a) => s + a.total, 0),
     correct = attempts.reduce((s, a) => s + a.correct, 0),
-    current = questions.find((q) => q.id === quiz?.[qi]);
+    current = quiz?.questions[qi];
   const addRecord = async () => {
     if (
       !Number.isInteger(record.total) ||
@@ -1936,34 +2188,25 @@ export function PracticeView({ entities, onError }: Props) {
       onError(e);
     }
   };
-  const answer = async (choice: string) => {
-    if (!current || response !== null || lock.current) return;
+  const quizAction = async (fn: () => Promise<void>) => {
+    if (lock.current) return;
     lock.current = true;
+    setQuizBusy(true);
     try {
-      await db.transaction("rw", [db.records, db.outbox], async () => {
-        const q = (await db.records.get(current.id)) as Question;
-        if (q.version !== current.version || q.deletedAt)
-          throw new Error("問題が更新されました。再度開いてください。");
-        await saveEntity({
-          kind: "attempt",
-          questionId: q.id,
-          targetId: q.targetId || "",
-          subjectId: q.subjectId || "",
-          unitId: q.unitId || "",
-          total: 1,
-          correct: Number(choice === q.answer),
-          cause: choice === q.answer ? "" : q.cause,
-          date: today(),
-        } as any);
-        if (choice !== q.answer)
-          await saveEntity({ ...q, wrongCount: q.wrongCount + 1 }, q.version);
-      });
-      setResponse(choice);
+      await fn();
     } catch (e) {
       onError(e);
     } finally {
       lock.current = false;
+      setQuizBusy(false);
     }
+  };
+  const answer = async (choice: string) => {
+    if (!quiz || !current || response !== null) return;
+    await quizAction(async () => {
+      const next = await answerInRun(quiz, choice);
+      if (activeQuiz.current === quiz.id) setQuiz(next);
+    });
   };
   const toCard = async (q: Question) => {
     try {
@@ -1996,17 +2239,22 @@ export function PracticeView({ entities, onError }: Props) {
         <div className="row">
           <button onClick={closeQuiz}>演習一覧に戻る</button>
           <span>
-            {Math.min(qi + 1, quiz.length)} / {quiz.length}問
+            {Math.min(qi + 1, quiz.questions.length)} / {quiz.questions.length}
+            問
           </span>
         </div>
+        <p className="muted" role="status">
+          {status ||
+            "回答は1問ずつ保存されます。中断しても続きから再開できます。"}
+        </p>
         {current ? (
           <div className="panel stack">
             <h2>{current.question}</h2>
             {current.choices.map((c, i) => (
               <button
                 key={`${i}-${c}`}
-                disabled={response !== null}
-                onClick={() => answer(c)}
+                disabled={quizBusy || response !== null}
+                onClick={() => void answer(c)}
               >
                 {c}
               </button>
@@ -2018,12 +2266,17 @@ export function PracticeView({ entities, onError }: Props) {
                 <SafeMarkdown>{current.explanation}</SafeMarkdown>
                 <button
                   className="primary"
-                  onClick={() => {
-                    setQi((i) => i + 1);
-                    setResponse(null);
-                  }}
+                  disabled={quizBusy}
+                  onClick={() =>
+                    void quizAction(async () => {
+                      const next = await nextQuizQuestion(quiz);
+                      if (activeQuiz.current === quiz.id) setQuiz(next);
+                    })
+                  }
                 >
-                  {qi + 1 === quiz.length ? "小テストを完了" : "次の問題"}
+                  {qi + 1 === quiz.questions.length
+                    ? "小テストを完了"
+                    : "次の問題"}
                 </button>
               </>
             )}
@@ -2242,21 +2495,66 @@ export function PracticeView({ entities, onError }: Props) {
           重要問題（重要度4・5）のみ
         </label>
       </div>
+      <Field title="1回の出題数">
+        <select
+          value={quizSize}
+          onChange={(e) => setQuizSize(Number(e.target.value))}
+        >
+          <option value={0}>対象の全問題</option>
+          <option value={5}>5問</option>
+          <option value={10}>10問</option>
+          <option value={20}>20問</option>
+        </select>
+      </Field>
       <div className="row">
         <h3>問題一覧</h3>
         <button
           data-focus-key="quiz-start"
-          disabled={!questions.length}
+          disabled={quizBusy || (!pendingQuiz && !questions.length)}
           onClick={(e) => {
             quizOrigin.capture(e.currentTarget);
-            setQuiz(questions.map((q) => q.id));
-            setQi(0);
-            setResponse(null);
+            void quizAction(async () => {
+              let next: QuizRun;
+              if (pendingQuiz) {
+                const result = await resumeQuizRun(pendingQuiz.id);
+                next = result.run;
+                setStatus(resumeMessage(result.changed, result.removed));
+              } else {
+                next = await startQuizRun(questions, quizSize);
+                setStatus("");
+              }
+              activeQuiz.current = next.id;
+              setQuiz(next);
+            });
           }}
         >
-          小テストを始める
+          {pendingQuiz ? "小テストの続きから再開" : "小テストを始める"}
         </button>
       </div>
+      {pendingQuiz && (
+        <section className="notice stack" aria-label="中断した小テスト">
+          <span>
+            中断した小テスト：
+            {pendingQuiz.index + Number(pendingQuiz.response !== null)} /{" "}
+            {pendingQuiz.questions.length}問を回答済み。
+          </span>
+          <button
+            disabled={quizBusy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  "中断中の小テストを終了しますか？保存済みの回答記録は残ります。",
+                )
+              )
+                void quizAction(async () => {
+                  await endStudyRun(pendingQuiz);
+                });
+            }}
+          >
+            小テストの出題リストを終了
+          </button>
+        </section>
+      )}
       <p role="status">{status}</p>
       {questions.map((q) => (
         <div className="panel stack" key={q.id}>

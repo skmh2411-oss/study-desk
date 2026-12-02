@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
   BookOpen,
@@ -34,6 +34,7 @@ import {
   pauseTimer,
   resumeTimer,
   finishTimer,
+  cancelTimer,
   elapsedMs,
   splitByDay,
 } from "./timer";
@@ -60,6 +61,9 @@ import {
   type Flashcard,
 } from "./models";
 import { sessionsToCSV } from "./exchange";
+import { getStudyRun, runComplete } from "./studyRuns";
+import { reviewQueue, asCards } from "./review";
+import { StudyHistory } from "./StudyHistory";
 import { useActionFocus, useReturnPoint, useRevealOnChange } from "./navigation";
 const fmt = (m: number) => {
   const n = Math.round(m);
@@ -317,6 +321,8 @@ export default function App() {
               entities={active}
               onPage={setPage}
               prefs={prefs}
+              timer={timer}
+              cardsForLimit={entities.filter(e => e.kind === "card") as Flashcard[]}
               onError={onError}
             />
           ) : page === "計測" ? (
@@ -330,6 +336,8 @@ export default function App() {
             <PlanView entities={active} prefs={prefs} onError={onError} />
           ) : page === "ノート" ? (
             <NotesView entities={active} onError={onError} registerLeave={registerLeave} />
+          ) : page === "問題演習" ? (
+            <PracticeView entities={active} onError={onError} />
           ) : page === "GPTに相談" ? (
             <div className="stack">
               <h1>GPTに相談</h1>
@@ -338,9 +346,11 @@ export default function App() {
                 <summary>アプリ内の学習データを選んで相談する</summary>
                 <ChatGPTPanel entities={entities} onError={onError} />
               </details>
-              <button onClick={() => setPage("参照サイト")}>
-                参照サイトを管理
-              </button>
+              <div className="row">
+                <button onClick={() => setPage("カード一括作成")}>整形済みカードを一括登録</button>
+                <button onClick={() => setPage("問題取り込み")}>科目別・重要問題を取り込む</button>
+                <button onClick={() => setPage("参照サイト")}>参照サイトを管理</button>
+              </div>
             </div>
           ) : page === "カード一括作成" || page === "問題取り込み" ? (
             <div className="stack">
@@ -391,12 +401,18 @@ function Dashboard({
   prefs,
   onPage,
   onError,
+  timer,
+  cardsForLimit,
 }: {
   entities: Entity[];
   prefs: Preferences;
+  timer?: TimerState;
+  cardsForLimit: Flashcard[];
   onPage: (s: string) => void;
   onError: (e: unknown) => void;
 }) {
+  const pendingCards = useLiveQuery(() => getStudyRun("cards"), []);
+  const pendingQuiz = useLiveQuery(() => getStudyRun("quiz"), []);
   const [tab, setTab] = useState("概要"),
     [period, setPeriod] = useState(7);
   const [tabRef, showTab] = useActionFocus<HTMLDivElement>();
@@ -421,11 +437,7 @@ function Dashboard({
     tasks = entities.filter(
       (e) => e.kind === "task" && e.date === today(),
     ) as Task[],
-    due = entities.filter(
-      (e) =>
-        e.kind === "card" &&
-        new Date((e as Flashcard).fsrs.due).getTime() <= Date.now(),
-    ).length;
+    due = reviewQueue(asCards(entities), "due", prefs.dailyNewLimit, "", new Date(), cardsForLimit).length;
   const chart = Array.from({ length: period }, (_, i) => {
     const d = new Date(now);
     d.setDate(d.getDate() - (period - 1 - i));
@@ -449,36 +461,21 @@ function Dashboard({
             }).format(now)}
           </p>
         </div>
-        <button className="primary" onClick={() => onPage("計測")}>
-          <Play size={17} fill="currentColor" />
-          タイマーを開く
-        </button>
       </div>
-      <section
-        className="panel consultation-entry stack"
-        aria-label="学習サポート"
-      >
-        <div>
-          <h2>GPT連携</h2>
-        </div>
-        <button
-          className="primary consultation-main"
-          onClick={() => onPage("GPTに相談")}
-        >
-          GPTに相談・取り込む
+      <section className="home-actions" aria-label="学習を始める">
+        <button className="primary" onClick={() => onPage("計測")}>
+          <Play size={18} />{timer ? "計測に戻る" : "タイマーを開く"}
         </button>
-        <div className="grid three">
-          <button onClick={() => onPage("カード一括作成")}>
-            整形済みカードを一括登録
-          </button>
-          <button onClick={() => onPage("問題取り込み")}>
-            科目別・重要問題を取り込む
-          </button>
-          <button onClick={() => onPage("参照サイト")}>参照サイトを登録</button>
-        </div>
-        <small className="muted">
-          会話から作成したカード・問題・ノートを取り込めます。
-        </small>
+        <button onClick={() => onPage("暗記")}>
+          <Layers size={18} />{pendingCards && !runComplete(pendingCards) ? "復習の続き" : `カードの復習 ${due}枚`}
+        </button>
+        <button onClick={() => onPage("問題演習")}>
+          <Check size={18} />{pendingQuiz && !runComplete(pendingQuiz) ? "小テストの続き" : "問題演習"}
+        </button>
+        <button onClick={() => onPage("ノート")}><BookOpen size={18} />ノートを開く</button>
+      </section>
+      <section className="consultation-entry consultation-compact" aria-label="学習サポート">
+        <button className="secondary" onClick={() => onPage("GPTに相談")}>GPTに相談・取り込む<ArrowUpRight size={17} /></button>
       </section>
       <div className="tabs">
         <button
@@ -778,6 +775,23 @@ function TimerView({
   });
   const manualForm = useRef<HTMLFormElement>(null);
   const manualLock = useRef(false);
+  const timerLock = useRef(false);
+  const [timerBusy, setTimerBusy] = useState(false);
+  const [timerMessage, setTimerMessage] = useState("");
+  const timerAction = async (action: () => Promise<unknown>) => {
+    if (timerLock.current) return;
+    timerLock.current = true;
+    setTimerBusy(true);
+    setTimerMessage("");
+    try {
+      await action();
+    } catch (error) {
+      onError(error);
+    } finally {
+      timerLock.current = false;
+      setTimerBusy(false);
+    }
+  };
   const [manualSaving, setManualSaving] = useState(false);
   const [tick, setTick] = useState(Date.now()),
     [editing, setEditing] = useState<Session | null>(null),
@@ -873,9 +887,20 @@ function TimerView({
       setManualSaving(false);
     }
   };
-  const sessions = (entities.filter((e) => e.kind === "session") as Session[])
-    .filter((s) => !filter || s.targetId === filter)
-    .sort((a, b) => (b.segments[0]?.start || 0) - (a.segments[0]?.start || 0));
+  const sessions = useMemo(
+    () =>
+      (
+        entities.filter(
+          (entity) => entity.kind === "session" && !entity.deletedAt,
+        ) as Session[]
+      )
+        .filter((session) => !filter || session.targetId === filter)
+        .sort(
+          (left, right) =>
+            (right.segments[0]?.start || 0) - (left.segments[0]?.start || 0),
+        ),
+    [entities, filter],
+  );
   return (
     <>
       <div className="page-heading">
@@ -964,6 +989,11 @@ function TimerView({
           </div>
         </form>
       )}
+      {timerMessage && (
+        <p className="notice" role="status">
+          {timerMessage}
+        </p>
+      )}
       <section className="panel timer-panel">
         <div className="tabs">
           {(["stopwatch", "countdown", "pomodoro"] as const).map((m, i) => (
@@ -988,7 +1018,7 @@ function TimerView({
           {timer
             ? timer.phase === "break"
               ? "休憩中（学習記録に含めません）"
-              : timer.runningSince
+              : timer.runningSince !== null
                 ? "計測中"
                 : "一時停止中"
             : "開始待ち"}
@@ -998,7 +1028,7 @@ function TimerView({
             設定時間になりました。終了して保存すると、次のセットを開始できます。
           </div>
         )}
-        <fieldset disabled={!!timer}>
+        <fieldset disabled={!!timer || timerBusy}>
           <Scope
             entities={entities}
             value={config}
@@ -1061,8 +1091,9 @@ function TimerView({
           {!timer ? (
             <button
               className="primary"
+              disabled={timerBusy}
               onClick={() =>
-                run(async () => {
+                timerAction(async () => {
                   if (!config.targetId)
                     throw new Error("学習対象を選んでください");
                   if (
@@ -1077,40 +1108,64 @@ function TimerView({
                     throw new Error("時間は1分以上で入力してください");
                   await setPreferences({ lastTimer: config });
                   await startTimer(config);
-                }, onError)
+                })
               }
             >
               <Play size={19} />
-              タイマーを開く
+              計測を開始
             </button>
           ) : (
             <>
               <button
                 className="secondary"
+                disabled={timerBusy}
                 onClick={() =>
-                  run(
-                    () =>
-                      timer.runningSince
-                        ? pauseTimer(timer.token)
-                        : resumeTimer(timer.token),
-                    onError,
+                  timerAction(() =>
+                    timer.runningSince !== null
+                      ? pauseTimer(timer.token)
+                      : resumeTimer(timer.token),
                   )
                 }
               >
-                {timer.runningSince ? <Pause size={18} /> : <Play size={18} />}
-                {timer.runningSince ? "一時停止" : "再開"}
+                {timer.runningSince !== null ? <Pause size={18} /> : <Play size={18} />}
+                {timer.runningSince !== null ? "一時停止" : "再開"}
               </button>
-              <button className="primary" onClick={() => run(finish, onError)}>
+              <button
+                className="primary"
+                disabled={timerBusy}
+                onClick={() => void timerAction(finish)}
+              >
                 <Square size={17} />
                 終了・保存
+              </button>
+              <button
+                className="secondary timer-cancel"
+                disabled={timerBusy}
+                onClick={() =>
+                  void timerAction(async () => {
+                    if (
+                      !confirm(
+                        "今回の計測をキャンセルしますか？学習記録には保存されません。保存済みの記録は変更しません。",
+                      )
+                    )
+                      return;
+                    await cancelTimer(timer.token);
+                    setTimerMessage(
+                      "計測をキャンセルしました。学習記録には保存していません。",
+                    );
+                  })
+                }
+              >
+                計測をキャンセル
               </button>
             </>
           )}
           {!timer && config.mode === "pomodoro" && (
             <button
               className="secondary"
+              disabled={timerBusy}
               onClick={() =>
-                run(() => startTimer({ ...config, phase: "break" }), onError)
+                timerAction(() => startTimer({ ...config, phase: "break" }))
               }
             >
               休憩を計る
@@ -1121,106 +1176,46 @@ function TimerView({
           計測状態は自動保存されます。画面を閉じても、再起動時に復元します。
         </small>
       </section>
-      <section className="panel">
-        <div className="section-heading">
-          <h2>
-            これまでの学習 <span className="count">{sessions.length}</span>
-          </h2>
-          <div className="row">
-            <select
-              aria-label="学習記録の絞り込み"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            >
-              <option value="">すべての対象</option>
-              {entities
-                .filter((e) => e.kind === "target")
-                .map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.title}
-                  </option>
-                ))}
-            </select>
-            <button
-              className="icon-button"
-              aria-label="CSV出力"
-              onClick={() => {
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(
-                  new Blob([sessionsToCSV(sessions)], { type: "text/csv" }),
-                );
-                a.download = "study-records.csv";
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-              }}
-            >
-              <Download size={18} />
-            </button>
-          </div>
-        </div>
-        {sessions.length ? (
-          sessions.map((s) => (
-            <article className="record-row" key={s.id}>
-              <div>
-                <strong>
-                  {titleOf(entities, s.targetId)} ·{" "}
-                  {titleOf(entities, s.subjectId)}
-                </strong>
-                <small className="muted">
-                  {new Date(s.segments[0]?.start || s.createdAt).toLocaleString(
-                    "ja-JP",
-                  )}{" "}
-                  · {s.method}
-                </small>
-                {s.memo && <p>{s.memo}</p>}
-              </div>
-              <strong>{fmt(s.minutes)}</strong>
-              <button
-                className="icon-button"
-                aria-label="記録を編集"
-                onClick={() => {
-                  setEditing(s);
-                  setManual(true);
-                  setMinutes(s.minutes);
-                  setMemo(s.memo);
-                  setConfig({
-                    ...config,
-                    targetId: s.targetId,
-                    subjectId: s.subjectId,
-                    unitId: s.unitId,
-                    method: s.method,
-                  });
-                  const d = new Date(s.segments[0].start);
-                  setDate(
-                    localDate(d) +
-                      "T" +
-                      String(d.getHours()).padStart(2, "0") +
-                      ":" +
-                      String(d.getMinutes()).padStart(2, "0"),
-                  );
-                }}
-              >
-                <Pencil size={17} />
-              </button>
-              <button
-                className="icon-button"
-                aria-label="記録をゴミ箱へ"
-                onClick={() => {
-                  if (confirm("この学習記録をゴミ箱に移しますか？"))
-                    run(() => trashEntity(s.id), onError);
-                }}
-              >
-                <Trash2 size={17} />
-              </button>
-            </article>
-          ))
-        ) : (
-          <div className="empty">
-            <Timer size={30} />
-            <p>学習記録がありません。</p>
-          </div>
-        )}
-      </section>
+      <StudyHistory
+        sessions={sessions}
+        entities={entities}
+        filter={filter}
+        onFilter={setFilter}
+        onExport={() => {
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(
+            new Blob([sessionsToCSV(sessions)], { type: "text/csv" }),
+          );
+          link.download = "study-records.csv";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }}
+        onEdit={(session) => {
+          setEditing(session);
+          setManual(true);
+          setMinutes(session.minutes);
+          setMemo(session.memo);
+          setConfig({
+            ...config,
+            targetId: session.targetId,
+            subjectId: session.subjectId,
+            unitId: session.unitId,
+            method: session.method,
+          });
+          const date = new Date(session.segments[0].start);
+          setDate(
+            localDate(date) +
+              "T" +
+              String(date.getHours()).padStart(2, "0") +
+              ":" +
+              String(date.getMinutes()).padStart(2, "0"),
+          );
+        }}
+        onTrash={(session) => {
+          if (confirm("この学習記録をゴミ箱に移しますか？"))
+            run(() => trashEntity(session.id), onError);
+        }}
+      />
     </>
   );
 }

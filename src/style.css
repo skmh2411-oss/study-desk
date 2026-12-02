@@ -1701,6 +1701,38 @@ legend {
 .card-answer .rating-grid { margin: 4px 0 0; }
 .card-slide-navigation { gap: 8px; }
 .card-slide-navigation > button { min-width: 88px; }
+.history-month-controls { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.history-month-controls .field { flex: 1; min-width: 148px; }
+.history-month-controls input { width: 100%; min-width: 0; }
+.history-month-summary { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); gap: 12px; }
+.history-month-summary > div { padding: 12px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.history-month-summary small { display: block; color: var(--muted); margin-bottom: 6px; }
+.history-month-summary strong { font-size: .95rem; }
+.history-calendar { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.history-calendar caption { text-align: left; color: var(--muted); font-size: .8rem; padding-bottom: 12px; }
+.history-calendar th { font-size: .8rem; font-weight: 500; color: var(--muted); padding: 6px 0; }
+.history-calendar td { border: 1px solid var(--line); padding: 2px; vertical-align: top; }
+.history-day { width: 100%; min-height: 68px; padding: 6px 2px; display: flex; flex-direction: column; gap: 8px; background: transparent; border: 2px solid transparent; font-variant-numeric: tabular-nums; }
+.history-day > span { font-size: .8rem; }
+.history-day > strong { font-size: .8rem; white-space: nowrap; }
+.history-day[data-studied="true"] { background: var(--tint); }
+.history-day[aria-pressed="true"] { border-color: var(--accent); }
+.history-day[aria-current="date"] > span { text-decoration: underline; text-underline-offset: 4px; }
+.history-records { margin-top: 20px; }
+.history-day-heading { margin-bottom: 12px; }
+.timer-controls .timer-cancel { color: var(--text); border-color: var(--line); }
+@media (max-width: 650px) {
+  .study-history .section-heading { flex-wrap: wrap; gap: 12px; }
+  .history-tools { width: 100%; }
+  .history-tools select { min-width: 0; flex: 1; }
+  .history-month-summary { gap: 6px; }
+  .history-month-summary > div { padding: 9px 6px; }
+  .history-month-summary strong { font-size: .8rem; }
+  .history-calendar td { padding: 0; }
+  .history-day { min-height: 64px; }
+  .timer-controls { flex-wrap: wrap; }
+  .timer-controls .timer-cancel { flex-basis: 100%; }
+}
 @media (max-width: 650px) {
   .card-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
   .study-card { padding: 14px; }
@@ -1709,3 +1741,56 @@ legend {
   .cards-view .subject-tabs { margin-inline: -2px; }
 }
 .conversation-transfer summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
+
+/* Learning entry points stay above statistics on narrow screens. */
+.home-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.home-actions button { min-width: 0; flex-wrap: wrap; padding: 14px 10px; }
+.consultation-compact { margin-bottom: 20px; }
+.consultation-compact > button { width: 100%; justify-content: space-between; }
+.metric > .muted, .note-list > small { font-size: 0.8125rem; }
+.markdown, .card-answer { min-width: 0; max-width: 100%; }
+.markdown-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-block: 14px;
+}
+.markdown .markdown-table-scroll table {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
+  margin: 0;
+}
+.markdown-table-scroll th, .markdown-table-scroll td {
+  min-width: 8ch;
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: normal;
+  vertical-align: top;
+}
+.markdown-table-scroll th { white-space: nowrap; }
+.markdown .katex-display {
+  max-width: 100%;
+  padding-block: 0.75rem;
+  overscroll-behavior-inline: contain;
+}
+.markdown p:has(.katex) { overflow-x: auto; padding-block: 0.25rem; }
+@media (max-width: 650px) {
+  .home-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card-answer .rating-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .card-answer .rating-grid button { padding-inline: 5px; font-size: 0.875rem; }
+}
+.card-review-controls { flex-wrap: wrap; }
+.card-review-controls > .field { flex: 1 1 160px; min-width: 0; }
+@media (max-width: 650px) {
+  .card-review-controls > details { flex-basis: 100%; }
+  .card-review-controls > button { width: 100%; }
+}
