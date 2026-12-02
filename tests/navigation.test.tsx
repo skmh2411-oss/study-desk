@@ -381,7 +381,7 @@ describe("intentional navigation without changing learning data", () => {
     await render(<CardsView entities={data} onError={onError} />);
     await click(button("1問ずつ"));
     position = 700;
-    await click(button("復習を始める"));
+    await click(button("評価を記録して復習"));
     const first = document.activeElement;
     expect(first?.textContent).toContain("架空の問い");
     const count = revealed.length;
@@ -391,7 +391,7 @@ describe("intentional navigation without changing learning data", () => {
     expect(revealed.length).toBeGreaterThan(count);
     expect(document.activeElement?.textContent).toContain("架空の問い");
     await click(button("カード一覧"));
-    expect(document.activeElement).toBe(button("復習を始める"));
+    expect(document.activeElement).toBe(button("復習の続きから再開"));
     expect(position).toBe(700);
     expect(await db.records.count()).toBe(2);
   });
@@ -415,7 +415,7 @@ describe("intentional navigation without changing learning data", () => {
     await click(button("次の問題"));
     expect(document.activeElement?.textContent).toContain("架空の設問1");
     await click(button("演習一覧に戻る"));
-    expect(document.activeElement).toBe(button("小テストを始める"));
+    expect(document.activeElement).toBe(button("小テストの続きから再開"));
   });
 
   it("reveals an existing reference editor and restores its edit button", async () => {
@@ -728,7 +728,7 @@ describe("card answers, subjects and review layouts", () => {
   it("records each card once in a scrolling review without jumping to the top", async () => {
     await cards(2);
     await render(<CardsHarness />);
-    await click(button("復習を始める"));
+    await click(button("評価を記録して復習"));
     const faces = host.querySelectorAll<HTMLButtonElement>(".card-face");
     expect(faces).toHaveLength(2);
     await click(faces[0]);
@@ -753,7 +753,7 @@ describe("card answers, subjects and review layouts", () => {
   it("advances the slideshow on evaluation and preserves progress when changing layouts", async () => {
     await cards(2);
     await render(<CardsHarness />);
-    await click(button("復習を始める"));
+    await click(button("評価を記録して復習"));
     await click(host.querySelector<HTMLButtonElement>(".card-face")!);
     await click(button("普通"));
     await click(button("1問ずつ"));
@@ -772,7 +772,7 @@ describe("card answers, subjects and review layouts", () => {
     await cards(1);
     await render(<CardsHarness />);
     await click(button("1問ずつ"));
-    await click(button("復習を始める"));
+    await click(button("評価を記録して復習"));
     const card = await db.records.get("card-0");
     await act(async () => {
       await saveEntity(
@@ -803,7 +803,7 @@ describe("card answers, subjects and review layouts", () => {
     expect(host.querySelector(".card-question")?.textContent).toContain(
       "試験b",
     );
-    expect(button("復習を始める").disabled).toBe(true);
+    expect(button("評価を記録して復習").disabled).toBe(true);
   });
 
   it("previews bulk classification and changes only the selected card after approval", async () => {
@@ -869,7 +869,7 @@ describe("card answers, subjects and review layouts", () => {
   it("does not revive a closed session when an outstanding grade finishes", async () => {
     await cards(2);
     await render(<CardsHarness />);
-    await click(button("復習を始める"));
+    await click(button("評価を記録して復習"));
     const review = await import("../src/review"),
       realReview = review.reviewCard;
     let release!: () => void;
@@ -884,7 +884,7 @@ describe("card answers, subjects and review layouts", () => {
     await click(button("普通"));
     expect(button("1問ずつ").disabled).toBe(true);
     await click(button("カード一覧"));
-    expect(button("復習を始める").disabled).toBe(true);
+    expect(button("復習の続きから再開").disabled).toBe(true);
     await act(async () => {
       release();
       await held;
@@ -892,9 +892,10 @@ describe("card answers, subjects and review layouts", () => {
     await flush();
     expect(host.querySelector('[aria-label="カードの復習"]')).toBeNull();
     expect(((await db.records.get("card-0")) as any).history).toHaveLength(1);
-    expect(button("復習を始める").disabled).toBe(false);
-    await click(button("復習を始める"));
-    expect(host.querySelector(".card-question")?.textContent).toContain(
+    expect(button("復習の続きから再開").disabled).toBe(false);
+    await click(button("復習の続きから再開"));
+    expect(host.textContent).toContain("1 / 2 枚を評価");
+    expect(host.querySelectorAll(".card-question")[1]?.textContent).toContain(
       "問い1",
     );
   });
@@ -924,7 +925,7 @@ describe("card answers, subjects and review layouts", () => {
         answer: "答え",
       } as any);
     await render(<CardsHarness />);
-    await click(button("復習を始める"));
+    await click(button("評価を記録して復習"));
     const faces = host.querySelectorAll<HTMLButtonElement>(".card-face");
     await click(faces[0]);
     await click(button("普通"));
@@ -933,5 +934,360 @@ describe("card answers, subjects and review layouts", () => {
     expect(host.textContent).toContain("今回の復習が終わりました");
     for (const id of ["__proto__", "constructor"])
       expect(((await db.records.get(id)) as any).history).toHaveLength(1);
+  });
+});
+
+async function historyFixture() {
+  await saveEntity({
+    kind: "target",
+    id: "history-exam",
+    title: "月間確認の架空試験",
+    goalMinutes: 60,
+  } as any);
+  const start = new Date(2026, 10, 30, 23, 50).getTime(),
+    end = new Date(2026, 11, 1, 0, 20).getTime();
+  await saveEntity({
+    kind: "session",
+    id: "history-cross",
+    targetId: "history-exam",
+    method: "テキスト",
+    memo: "月またぎの架空記録",
+    segments: [{ start, end }],
+    minutes: 30,
+  } as any);
+}
+async function timerFixture(paused = false) {
+  await historyFixture();
+  const timer = await import("../src/timer");
+  const active = await timer.startTimer(
+    { targetId: "history-exam" },
+    Date.now() - 60000,
+  );
+  if (paused) await timer.pauseTimer(active.token);
+  return active;
+}
+async function openTimerPage() {
+  await render(<App />);
+  await click(button("計測", host.querySelector(".mobile-nav")!));
+}
+describe("monthly history and timer cancellation", () => {
+  it("shows month allocations and reveals the chosen day's records without editing them", async () => {
+    await historyFixture();
+    const before = await db.records.toArray();
+    await openTimerPage();
+    await click(button("月間"));
+    expect(document.activeElement).toBe(
+      host.querySelector('[aria-label="月間の学習記録"]'),
+    );
+    await change(field("表示する月"), "2026-12");
+    expect(
+      host.querySelector('[aria-label="月間集計"]')?.textContent,
+    ).toContain("20分");
+    expect(host.querySelectorAll(".history-day")).toHaveLength(31);
+    await click(
+      host.querySelector<HTMLButtonElement>(
+        '[aria-label="2026-12-01 学習時間 20分"]',
+      )!,
+    );
+    const detail = host.querySelector('[aria-label="表示中の学習記録"]')!;
+    expect(document.activeElement).toBe(detail);
+    expect(detail.textContent).toContain("12月1日の記録");
+    expect(detail.textContent).toContain("この日 20分 / 記録全体 30分");
+    expect(await db.records.toArray()).toEqual(before);
+    await click(button("月全体を見る"));
+    expect(detail.textContent).toContain("2026年12月の記録");
+  });
+  it("changes months across years and displays empty dates without losing records", async () => {
+    await historyFixture();
+    await openTimerPage();
+    await click(button("月間"));
+    await change(field("表示する月"), "2026-12");
+    await click(
+      host.querySelector<HTMLButtonElement>('[aria-label="次の月"]')!,
+    );
+    expect((field("表示する月") as HTMLInputElement).value).toBe("2027-01");
+    expect(host.textContent).toContain("この月の学習記録はありません。");
+    await click(
+      host.querySelector<HTMLButtonElement>('[aria-label="前の月"]')!,
+    );
+    await click(
+      host.querySelector<HTMLButtonElement>(
+        '[aria-label="2026-12-02 学習時間 0分"]',
+      )!,
+    );
+    expect(host.textContent).toContain("この日の学習記録はありません。");
+    await change(field("表示する月"), "");
+    expect(host.textContent).toContain("年月を選択してください。");
+    expect(await db.records.where("kind").equals("session").count()).toBe(1);
+  });
+  it("applies the learning-target filter to the whole month", async () => {
+    await historyFixture();
+    await saveEntity({
+      kind: "target",
+      id: "history-other",
+      title: "別の架空試験",
+      goalMinutes: 60,
+    } as any);
+    const start = new Date(2026, 11, 2, 10).getTime();
+    await saveEntity({
+      kind: "session",
+      targetId: "history-other",
+      method: "問題演習",
+      segments: [{ start, end: start + 3600000 }],
+      minutes: 60,
+    } as any);
+    await openTimerPage();
+    await click(button("月間"));
+    await change(field("表示する月"), "2026-12");
+    expect(
+      host.querySelector('[aria-label="月間集計"]')?.textContent,
+    ).toContain("1時間20分");
+    await change(
+      host.querySelector<HTMLSelectElement>(
+        '[aria-label="学習記録の絞り込み"]',
+      )!,
+      "history-exam",
+    );
+    expect(
+      host.querySelector('[aria-label="月間集計"]')?.textContent,
+    ).toContain("20分");
+    expect(host.querySelectorAll(".history-records .record-row")).toHaveLength(
+      1,
+    );
+  });
+  it("opens the existing editor from a day detail without changing data", async () => {
+    await historyFixture();
+    const before = await db.records.toArray();
+    await openTimerPage();
+    await click(button("月間"));
+    await change(field("表示する月"), "2026-12");
+    await click(
+      host.querySelector<HTMLButtonElement>(
+        '[aria-label="2026-12-01 学習時間 20分"]',
+      )!,
+    );
+    await click(
+      host.querySelector<HTMLButtonElement>('[aria-label="記録を編集"]')!,
+    );
+    expect(document.activeElement?.tagName).toBe("FORM");
+    expect((field("学習時間（分）") as HTMLInputElement).value).toBe("30");
+    expect(await db.records.toArray()).toEqual(before);
+  });
+  it("retains the timer and every saved record when cancellation is declined", async () => {
+    await timerFixture();
+    const before = await db.timers.get("active"),
+      records = await db.records.toArray();
+    await openTimerPage();
+    vi.mocked(window.confirm).mockReturnValue(false);
+    await click(button("計測をキャンセル"));
+    expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringContaining("学習記録には保存されません"),
+    );
+    expect(await db.timers.get("active")).toEqual(before);
+    expect(await db.records.toArray()).toEqual(records);
+    expect(button("終了・保存").disabled).toBe(false);
+  });
+  it.each([false, true])(
+    "cancels an existing timer after confirmation, preserving saved history (paused=%s)",
+    async (paused) => {
+      await timerFixture(paused);
+      const records = await db.records.toArray(),
+        outbox = await db.outbox.toArray();
+      await openTimerPage();
+      await click(button("計測をキャンセル"));
+      expect(await db.timers.get("active")).toBeUndefined();
+      expect(await db.records.toArray()).toEqual(records);
+      expect(await db.outbox.toArray()).toEqual(outbox);
+      expect(host.textContent).toContain(
+        "計測をキャンセルしました。学習記録には保存していません。",
+      );
+      expect(button("計測を開始").disabled).toBe(false);
+    },
+  );
+  it("prevents a double cancel or a save click from registering a discarded measurement", async () => {
+    await timerFixture();
+    await openTimerPage();
+    const cancel = button("計測をキャンセル"),
+      save = button("終了・保存");
+    await act(async () => {
+      cancel.click();
+      save.click();
+      cancel.click();
+    });
+    await flush();
+    expect(window.confirm).toHaveBeenCalledTimes(1);
+    expect(await db.timers.count()).toBe(0);
+    expect(await db.records.where("kind").equals("session").count()).toBe(1);
+  });
+});
+
+describe("learning flow and resumable short sessions", () => {
+  it("places study entry points and one GPT entry before statistics without changing records", async () => {
+    await cards(2);
+    const records = await db.records.toArray();
+    await render(<App />);
+    const actions = host.querySelector('[aria-label="学習を始める"]')!;
+    const metrics = host.querySelector(".metrics")!;
+    expect(
+      actions.compareDocumentPosition(metrics) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(actions.querySelectorAll("button")).toHaveLength(4);
+    expect(
+      host
+        .querySelector('[aria-label="学習サポート"]')!
+        .querySelectorAll("button"),
+    ).toHaveLength(1);
+    await click(button("問題演習", actions));
+    expect(host.textContent).toContain("参考書・問題集の演習記録");
+    expect(await db.records.toArray()).toEqual(records);
+  });
+  it("restores a five-card slideshow after remount without repeating saved ratings", async () => {
+    await cards(8);
+    await render(<CardsHarness key="before" />);
+    await change(field("1回の復習枚数"), "5");
+    await click(button("1問ずつ"));
+    await click(button("評価を記録して復習"));
+    expect(host.textContent).toContain("0 / 5 枚を評価");
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    await click(button("普通"));
+    await render(<CardsHarness key="after" />);
+    expect(host.textContent).toContain("1 / 5枚を評価済み");
+    await click(button("復習の続きから再開"));
+    expect(host.querySelector(".card-question")?.textContent).toContain(
+      "問い1",
+    );
+    expect(host.querySelector('[aria-label="解答"]')).toBeNull();
+    expect((await db.records.get("card-0"))!.history).toHaveLength(1);
+  });
+  it("requires confirmation to undo and restores only the last rating", async () => {
+    await cards(1);
+    await render(<CardsHarness />);
+    await click(button("評価を記録して復習"));
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    await click(button("普通"));
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await click(button("直前の評価を取り消す"));
+    expect((await db.records.get("card-0"))!.history).toHaveLength(1);
+    await click(button("直前の評価を取り消す"));
+    expect((await db.records.get("card-0"))!.history).toHaveLength(0);
+    expect(host.textContent).toContain("0 / 1 枚を評価");
+  });
+  it("preserves an answered quiz after remount and advances without duplicate attempts", async () => {
+    await questions(2);
+    const entities = await db.records.toArray();
+    await render(
+      <PracticeView key="before" entities={entities} onError={onError} />,
+    );
+    await click(button("小テストを始める"));
+    await click(button("×"));
+    await render(
+      <PracticeView key="after" entities={entities} onError={onError} />,
+    );
+    await click(button("小テストの続きから再開"));
+    expect(host.textContent).toContain("不正解");
+    expect(button("○").disabled).toBe(true);
+    expect(await db.records.where("kind").equals("attempt").count()).toBe(1);
+    await click(button("次の問題"));
+    expect(host.textContent).toContain("架空の設問1");
+    expect(button("○").disabled).toBe(false);
+  });
+  it("keeps a note-derived card as an editable draft and preserves it on reopening", async () => {
+    await notes(1);
+    await render(<NotesHarness />);
+    await click(
+      host.querySelector<HTMLButtonElement>('[data-focus-key="note:note-0"]')!,
+    );
+    await click(button("カードにする"));
+    expect(await db.records.where("kind").equals("card").count()).toBe(0);
+    expect(field("カードの解答").value).toBe("");
+    await change(field("カードの問題"), "架空の要点は？");
+    await change(field("カードの解答"), "架空の要点だけ");
+    await click(button("カードにする"));
+    expect(field("カードの問題").value).toBe("架空の要点は？");
+    expect(field("カードの解答").value).toBe("架空の要点だけ");
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await click(button("ノート一覧に戻る"));
+    expect(field("カードの問題").value).toBe("架空の要点は？");
+    await click(button("確認してカードを保存"));
+    const saved = await db.records.where("kind").equals("card").first();
+    expect(saved!.noteId).toBe("note-0");
+    expect(saved!.answer).toBe("架空の要点だけ");
+    expect((await db.records.get("note-0"))!.body).toBe("架空の本文0");
+  });
+  it("places rating controls before optional explanations and keeps table and math content", async () => {
+    await saveEntity({
+      kind: "card",
+      id: "table-card",
+      question: "架空の表は？",
+      answer:
+        "| 項目 | 内容 |\n| --- | --- |\n| 自己資本比率 | 架空の値 |\n\n$$\\frac{a}{b}$$",
+      explanation: "長い補足".repeat(100),
+    } as any);
+    await render(<CardsHarness />);
+    await click(button("評価を記録して復習"));
+    await click(host.querySelector<HTMLButtonElement>(".card-face")!);
+    const ratings = host.querySelector(".rating-grid")!;
+    const extra = host.querySelector(".card-answer details")!;
+    expect(
+      ratings.compareDocumentPosition(extra) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect((extra as HTMLDetailsElement).open).toBe(false);
+    expect(
+      host.querySelector(".markdown-table-scroll")!.getAttribute("tabindex"),
+    ).toBe("0");
+    expect(host.querySelector("td")?.textContent).toBe("自己資本比率");
+    expect(host.querySelector(".katex .mfrac")).not.toBeNull();
+  });
+});
+
+describe("note card draft boundaries", () => {
+  it("uses only the selected note excerpt and never saves it before confirmation", async () => {
+    await notes(1);
+    await render(<NotesHarness />);
+    await click(
+      host.querySelector<HTMLButtonElement>('[data-focus-key="note:note-0"]')!,
+    );
+    const body = host.querySelector(".note-detail .markdown p")!;
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    await click(button("カードにする"));
+    expect(field("カードの解答").value).toBe("架空の本文0");
+    expect(field("カードの問題").value).toBe("");
+    expect(await db.records.where("kind").equals("card").count()).toBe(0);
+    selection.removeAllRanges();
+  });
+  it("guards note trash when a card draft is unsaved", async () => {
+    await notes(1);
+    await render(<NotesHarness />);
+    await click(
+      host.querySelector<HTMLButtonElement>('[data-focus-key="note:note-0"]')!,
+    );
+    await click(button("カードにする"));
+    await change(field("カードの問題"), "保持する架空の問題");
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await click(button("ゴミ箱"));
+    expect((await db.records.get("note-0"))!.deletedAt).toBeUndefined();
+    expect(field("カードの問題").value).toBe("保持する架空の問題");
+    expect(window.confirm).toHaveBeenLastCalledWith(
+      "未保存のカードの下書きがあります。破棄して画面を切り替えますか？",
+    );
+  });
+});
+
+describe("home review eligibility", () => {
+  it("uses the same global cap as review even after an introduced card is trashed", async () => {
+    await cards(2);
+    await storage.setPreferences({ dailyNewLimit: 1 });
+    const c = await db.records.get("card-0");
+    const { reviewCard } = await import("../src/review");
+    await reviewCard(c!.id, c!.version, 3);
+    await storage.trashEntity(c!.id);
+    await render(<App />);
+    expect(button("カードの復習 0枚")).toBeTruthy();
+    expect((await db.records.get("card-1"))!.history).toHaveLength(0);
   });
 });

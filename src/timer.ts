@@ -159,6 +159,17 @@ export async function resumeTimer(token: string, now = Date.now()) {
     return next;
   });
 }
+/** Discard only this active measurement; saved sessions and last settings stay intact. */
+export async function cancelTimer(token: string): Promise<void> {
+  return db.transaction("rw", db.timers, async () => {
+    const timer = await db.timers.get("active");
+    if (!timer || timer.token !== token)
+      throw new Error(
+        "タイマーが変更されています。現在の計測状態を確認してください。",
+      );
+    await db.timers.delete("active");
+  });
+}
 export async function finishTimer(
   token: string,
   now = Date.now(),
