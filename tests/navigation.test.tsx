@@ -8,13 +8,13 @@ import * as storage from "../src/db";
 import { db, saveEntity, saveReferenceSite } from "../src/db";
 import { NotesView, CardsView, PracticeView } from "../src/Learning";
 import { ReferenceManager } from "../src/ReferenceManager";
-import { ConversationTransfer } from "../src/ConversationTransfer";
+import { ConversationTransfer } from "../src/ConversationTransferView";
 import { BulkStudio } from "../src/BulkStudio";
 import { ChatGPTPanel } from "../src/ChatGPTPanel";
 import { SettingsView } from "../src/Settings";
 import App from "../src/App";
 import { useActionFocus, useReturnPoint } from "../src/navigation";
-import type { Entity } from "../src/models";
+import { today, type Entity, type Session, type Task } from "../src/models";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -1290,4 +1290,53 @@ describe("home review eligibility", () => {
     expect(button("カードの復習 0枚")).toBeTruthy();
     expect((await db.records.get("card-1"))!.history).toHaveLength(0);
   });
+});
+
+it("shows the monthly total and switches the chart from subjects to study methods", async () => {
+  const target = await saveEntity({ kind: "target", title: "架空の試験" });
+  const subject = await saveEntity({
+    kind: "subject", title: "架空の科目", targetId: target.id,
+  });
+  const start = new Date();
+  start.setHours(12, 0, 0, 0);
+  await saveEntity<Session>({
+    kind: "session", title: "架空の記録", method: "問題演習",
+    targetId: target.id, subjectId: subject.id,
+    segments: [{ start: +start, end: +start + 30 * 60_000 }],
+    minutes: 30,
+  });
+
+  await render(<App />);
+  await click(button("月別を見る"));
+  expect(host.querySelector(".month-chart-total")?.textContent).toContain("30分");
+  const legend = host.querySelector(".study-chart-legend")!;
+  expect(legend.textContent).toContain("架空の科目");
+  expect(host.querySelector(".chart-data")?.textContent).toContain("30分");
+
+  await change(host.querySelector<HTMLSelectElement>('[aria-label="グラフの色分け"]')!, "method");
+  expect(legend.textContent).toContain("問題演習");
+  expect(legend.textContent).not.toContain("架空の科目");
+  const previous = host.querySelector<HTMLButtonElement>('[aria-label="グラフを前の月へ"]')!;
+  await click(previous);
+  expect(host.querySelector(".month-chart-total")?.textContent).toContain("0分");
+  expect(host.textContent).toContain("この期間の学習記録はありません。");
+});
+
+it("opens the timer with the task's subject and target while preserving task state", async () => {
+  const target = await saveEntity({ kind: "target", title: "架空の試験" });
+  const subject = await saveEntity({
+    kind: "subject", title: "架空の科目", targetId: target.id,
+  });
+  const task = await saveEntity<Task>({
+    kind: "task", targetId: target.id, subjectId: subject.id,
+    date: today(), minutes: 25, completed: false,
+  });
+
+  await render(<App />);
+  expect(host.querySelector(".weekly-study tbody")?.textContent).toContain("25分");
+  await click(button("このタスクで計測"));
+  expect(field("学習対象").value).toBe(target.id);
+  expect(field("科目").value).toBe(subject.id);
+  expect(await db.timers.get("active")).toBeUndefined();
+  expect((await db.records.get(task.id))?.completed).toBe(false);
 });
