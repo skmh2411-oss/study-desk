@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
   BookOpen,
@@ -43,7 +43,7 @@ import { NotesView, CardsView, PracticeView } from "./Learning";
 import { SettingsView } from "./Settings";
 import { ChatGPTPanel } from "./ChatGPTPanel";
 import { BulkStudio } from "./BulkStudio";
-import { ConversationTransfer } from "./ConversationTransfer";
+import { ConversationTransfer } from "./ConversationTransferView";
 import { ReferenceManager } from "./ReferenceManager";
 import { installReconnectSync } from "./sync";
 import {
@@ -64,6 +64,7 @@ import { sessionsToCSV } from "./exchange";
 import { getStudyRun, runComplete } from "./studyRuns";
 import { reviewQueue, asCards } from "./review";
 import { StudyHistory } from "./StudyHistory";
+import { StudyTimePanel, studyColor } from "./StudyTimeChart";
 import { useActionFocus, useReturnPoint, useRevealOnChange } from "./navigation";
 const fmt = (m: number) => {
   const n = Math.round(m);
@@ -71,6 +72,8 @@ const fmt = (m: number) => {
 };
 const titleOf = (es: Entity[], id?: string) =>
   es.find((e) => e.id === id)?.title || "未分類";
+type TimerScope = Pick<TimerState, "targetId" | "subjectId" | "unitId">;
+
 const run = (fn: () => Promise<unknown>, err: (e: unknown) => void) =>
   void fn().catch(err);
 function Button({
@@ -178,6 +181,7 @@ export default function App() {
     [settings, setSettings] = useState(false),
     [error, setError] = useState(""),
     [online, setOnline] = useState(navigator.onLine);
+  const [timerScope, setTimerScope] = useState<TimerScope>();
   const [pageRef, showPage] = useActionFocus<HTMLElement>();
   const settingsOrigin = useReturnPoint();
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
@@ -185,11 +189,12 @@ export default function App() {
   const registerLeave = useCallback((guard: (() => Promise<boolean>) | null) => {
     leaveGuard.current = guard;
   }, []);
-  const setPage = async (next: string) => {
+  const setPage = async (next: string, scope?: TimerScope) => {
     if (navigating.current) return;
     navigating.current = true;
     try {
       if (next !== page && leaveGuard.current && !(await leaveGuard.current())) return;
+      setTimerScope(scope);
       setPageState(next);
       setSettings(false);
       showPage();
@@ -320,6 +325,19 @@ export default function App() {
             <Dashboard
               entities={active}
               onPage={setPage}
+              onTaskTimer={(task) => {
+                const target = active.find(
+                  (entity) => entity.kind === "target" && entity.id === task.targetId,
+                );
+                const subject = active.find(
+                  (entity) => entity.kind === "subject" && entity.id === task.subjectId && entity.targetId === target?.id,
+                );
+                void setPage("計測", timer ? undefined : {
+                  targetId: target?.id || "",
+                  subjectId: target && subject ? subject.id : "",
+                  unitId: "",
+                });
+              }}
               prefs={prefs}
               timer={timer}
               cardsForLimit={entities.filter(e => e.kind === "card") as Flashcard[]}
@@ -329,6 +347,7 @@ export default function App() {
             <TimerView
               entities={active}
               timer={timer}
+              initialScope={timerScope}
               prefs={prefs}
               onError={onError}
             />
@@ -400,6 +419,7 @@ function Dashboard({
   entities,
   prefs,
   onPage,
+  onTaskTimer,
   onError,
   timer,
   cardsForLimit,
@@ -409,45 +429,63 @@ function Dashboard({
   timer?: TimerState;
   cardsForLimit: Flashcard[];
   onPage: (s: string) => void;
+  onTaskTimer: (task: Task) => void;
   onError: (e: unknown) => void;
 }) {
   const pendingCards = useLiveQuery(() => getStudyRun("cards"), []);
   const pendingQuiz = useLiveQuery(() => getStudyRun("quiz"), []);
-  const [tab, setTab] = useState("概要"),
-    [period, setPeriod] = useState(7);
+  const [tab, setTab] = useState("概要");
+  const [period, setPeriod] = useState<"7" | "30" | "month">("7");
+  const [month, setMonth] = useState(today().slice(0, 7));
+  const [chartRef, showChart] = useActionFocus<HTMLElement>();
   const [tabRef, showTab] = useActionFocus<HTMLDivElement>();
   const sessions = entities.filter((e) => e.kind === "session") as Session[];
-  const days: Record<string, number> = {};
-  for (const s of sessions)
-    for (const [d, m] of Object.entries(splitByDay(s.segments)))
-      days[d] = (days[d] || 0) + m;
-  const now = new Date(),
-    week = new Date(now);
+  const now = new Date();
+  const todayDate = localDate(now);
+  const week = new Date(now);
   week.setDate(now.getDate() - ((now.getDay() + 6) % 7));
-  const weekStart = localDate(week),
-    monthStart = today().slice(0, 7);
+  const weekStart = localDate(week);
+  const nextWeek = new Date(week);
+  nextWeek.setDate(week.getDate() + 7);
+  const weekEnd = localDate(nextWeek);
+  const monthStart = todayDate.slice(0, 7);
+  const days: Record<string, number> = {};
+  const weekly = new Map<string, {
+    subjectId: string; targetId: string; planned: number; actual: number; pending: number;
+  }>();
+  const weeklyRow = (targetId: string, subjectId: string) => {
+    const key = JSON.stringify([targetId, subjectId]);
+    const existing = weekly.get(key);
+    if (existing) return existing;
+    const row = { targetId, subjectId, planned: 0, actual: 0, pending: 0 };
+    weekly.set(key, row);
+    return row;
+  };
+  for (const session of sessions) {
+    for (const [date, minutes] of Object.entries(splitByDay(session.segments))) {
+      days[date] = (days[date] || 0) + minutes;
+      if (date >= weekStart && date < weekEnd) {
+        weeklyRow(session.targetId, session.subjectId).actual += minutes;
+      }
+    }
+  }
+  const allTasks = entities.filter((entity) => entity.kind === "task") as Task[];
+  for (const task of allTasks) {
+    if (task.date < weekStart || task.date >= weekEnd) continue;
+    const row = weeklyRow(task.targetId, task.subjectId);
+    row.planned += task.minutes;
+    if (!task.completed) row.pending++;
+  }
   const total = sessions.reduce((n, s) => n + s.minutes, 0),
     weekTotal = Object.entries(days)
-      .filter(([d]) => d >= weekStart)
+      .filter(([d]) => d >= weekStart && d < weekEnd)
       .reduce((n, [, m]) => n + m, 0),
     monthTotal = Object.entries(days)
       .filter(([d]) => d.startsWith(monthStart))
       .reduce((n, [, m]) => n + m, 0);
   const targets = entities.filter((e) => e.kind === "target") as Target[],
-    tasks = entities.filter(
-      (e) => e.kind === "task" && e.date === today(),
-    ) as Task[],
+    tasks = allTasks.filter((task) => task.date === todayDate),
     due = reviewQueue(asCards(entities), "due", prefs.dailyNewLimit, "", new Date(), cardsForLimit).length;
-  const chart = Array.from({ length: period }, (_, i) => {
-    const d = new Date(now);
-    d.setDate(d.getDate() - (period - 1 - i));
-    return {
-      date: localDate(d),
-      minutes: days[localDate(d)] || 0,
-      label: `${d.getMonth() + 1}/${d.getDate()}`,
-    };
-  });
-  const max = Math.max(60, ...chart.map((d) => d.minutes));
   return (
     <>
       <div className="page-heading">
@@ -506,7 +544,7 @@ function Dashboard({
             ].map(([label, value, caption, Icon]) => {
               const I = Icon as typeof Timer;
               return (
-                <section className="metric" key={String(label)}>
+                <section className={I === BarChart3 ? "metric month-metric" : "metric"} key={String(label)}>
                   <div className="metric-label">
                     {String(label)}
                     <I size={18} />
@@ -517,69 +555,21 @@ function Dashboard({
                     {Math.round(Number(value)) % 60}
                     <small>分</small>
                   </strong>
-                  <span className="muted">{String(caption)}</span>
+                  {I === BarChart3 ? (
+                    <button className="text-button" onClick={() => {
+                      setMonth(today().slice(0, 7));
+                      setPeriod("month");
+                      showChart();
+                    }}>月別を見る <ChevronRight size={16} /></button>
+                  ) : <span className="muted">{String(caption)}</span>}
                 </section>
               );
             })}
           </div>
           <div className="dashboard-grid">
-            <section className="panel chart-panel">
-              <div className="section-heading">
-                <div>
-                  <h2>学習時間の推移</h2>
-                </div>
-                <select
-                  aria-label="グラフ表示期間"
-                  value={period}
-                  onChange={(e) => setPeriod(+e.target.value)}
-                >
-                  <option value={7}>過去7日間</option>
-                  <option value={30}>過去30日間</option>
-                </select>
-              </div>
-              <div
-                className="chart"
-                role="img"
-                aria-label={chart
-                  .map((d) => `${d.date} ${fmt(d.minutes)}`)
-                  .join("、")}
-              >
-                <div className="chart-labels">
-                  <span>{Math.ceil(max / 60)}h</span>
-                  <span>{Number((max / 120).toFixed(1))}h</span>
-                  <span>0</span>
-                </div>
-                <div className="plot">
-                  <div className="gridline top" />
-                  <div className="gridline middle" />
-                  <div className="gridline bottom" />
-                  <div className="bars">
-                    {chart.map((d) => (
-                      <div className="bar-col" key={d.date}>
-                        <div
-                          className={
-                            "bar " + (d.date === today() ? "current" : "")
-                          }
-                          style={{
-                            height: `${Math.max(1, (d.minutes / max) * 100)}%`,
-                          }}
-                          title={`${d.date} ${fmt(d.minutes)}`}
-                        />
-                        <span>
-                          {period === 7 ||
-                          d.date.endsWith("01") ||
-                          d.date === today()
-                            ? d.label
-                            : ""}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-              <div className="chart-legend">
-                <span className="square" /> 学習時間
-              </div>
+            <section className="panel chart-panel view-focus" tabIndex={-1} ref={chartRef}>
+              <StudyTimePanel sessions={sessions} entities={entities} period={period}
+                onPeriod={setPeriod} month={month} onMonth={setMonth} />
             </section>
             <section className="panel target-panel">
               <div className="section-heading">
@@ -662,7 +652,8 @@ function Dashboard({
               </div>
               {tasks.length ? (
                 tasks.map((t) => (
-                  <label className="task-row" key={t.id}>
+                  <div className="task-row dashboard-task" key={t.id}>
+                    <label>
                     <input
                       type="checkbox"
                       checked={t.completed}
@@ -685,8 +676,12 @@ function Dashboard({
                         {titleOf(entities, t.targetId)}
                       </small>
                     </span>
+                    </label>
                     <span className="badge">{fmt(t.minutes)}</span>
-                  </label>
+                    {!t.completed && <button className="secondary" onClick={() => onTaskTimer(t)}>
+                      {timer ? "計測に戻る" : "このタスクで計測"}
+                    </button>}
+                  </div>
                 ))
               ) : (
                 <div className="empty horizontal">
@@ -719,6 +714,38 @@ function Dashboard({
               </button>
             </section>
           </div>
+          <section className="panel weekly-study">
+            <div className="section-heading">
+              <h2>今週の計画と実績</h2>
+              <button className="text-button" onClick={() => onPage("計画")}>
+                計画を見る <ChevronRight size={16} />
+              </button>
+            </div>
+            {weekly.size ? (
+              <div className="weekly-study-scroll">
+                <table>
+                  <thead><tr>
+                    <th scope="col">科目</th><th scope="col">計画</th>
+                    <th scope="col">実績</th><th scope="col">実績−計画</th>
+                    <th scope="col">未完了</th>
+                  </tr></thead>
+                  <tbody>{[...weekly.values()].map(({ subjectId, targetId, planned, actual, pending }) => {
+                    const difference = Math.round(actual) - Math.round(planned);
+                    return (
+                      <tr key={JSON.stringify([targetId, subjectId])}>
+                        <th scope="row">{titleOf(entities, subjectId)}
+                          {targetId && <small className="muted">{titleOf(entities, targetId)}</small>}
+                        </th>
+                        <td>{fmt(planned)}</td><td>{fmt(actual)}</td>
+                        <td>{difference > 0 ? "+" : difference < 0 ? "−" : ""}{fmt(Math.abs(difference))}</td>
+                        <td>{pending}件</td>
+                      </tr>
+                    );
+                  })}</tbody>
+                </table>
+              </div>
+            ) : <p className="muted">今週の計画・学習記録はまだありません。</p>}
+          </section>
           <section className="panel distribution">
             <div className="section-heading">
               <h2>科目別の学習時間</h2>
@@ -733,7 +760,7 @@ function Dashboard({
                   return (
                     <div className="distribution-row" key={id}>
                       <span>{titleOf(entities, id)}</span>
-                      <progress value={m} max={total || 1} />
+                      <progress style={{ "--subject-color": studyColor(id) } as CSSProperties} value={m} max={total || 1} />
                       <strong>{fmt(m)}</strong>
                     </div>
                   );
@@ -754,11 +781,13 @@ function Dashboard({
 function TimerView({
   entities,
   timer,
+  initialScope,
   prefs,
   onError,
 }: {
   entities: Entity[];
   timer?: TimerState;
+  initialScope?: TimerScope;
   prefs: Preferences;
   onError: (e: unknown) => void;
 }) {
@@ -772,6 +801,7 @@ function TimerView({
     focusMinutes: 25,
     breakMinutes: 5,
     ...prefs.lastTimer,
+    ...initialScope,
   });
   const manualForm = useRef<HTMLFormElement>(null);
   const manualLock = useRef(false);
