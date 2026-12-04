@@ -123,6 +123,17 @@ describe("manual ChatGPT prompt sharing", () => {
     expect(p).toContain("推測して補わない");
     expect(buildCardCreationPrompt("", 20, "")).toContain("添付する画像");
   });
+
+  it("imports the generated version 1 code block in the card-only workflow", async () => {
+    const prompt = buildCardCreationPrompt("資料", 2, "出典");
+    const json = prompt.split("\n").find((line) => line.startsWith('{"format":'))!;
+    expect(prompt).toContain("JSONコードブロック1つだけ");
+    const packet = JSON.parse(json);
+    packet.items[0].cardType = "basic";
+    const preview = await previewGeneratedCards(" \uFEFF ```JSON\n" + JSON.stringify(packet) + "\n```", scope);
+    expect(preview.records[0].cardType).toBe("qa");
+    expect(await db.records.count()).toBe(0);
+  });
   it("validates counts and input size", () => {
     for (const n of [0, 101, 1.5, NaN])
       expect(() => buildCardCreationPrompt("", n, "")).toThrow();

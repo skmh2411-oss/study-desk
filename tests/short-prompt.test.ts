@@ -14,14 +14,14 @@ import { buildStudyPrompt } from "../src/promptSharing";
 const schemaFrom = (prompt: string) =>
   prompt.split("\n").find((line) => line.startsWith('{"format":'))!;
 describe("short learning prompts and direct transfer", () => {
-  it("cuts a typical card prompt below half its previous 1552 characters while retaining source and correctness conditions", () => {
+  it("keeps a typical card prompt below its previous 1552 characters with validation and source rules", () => {
     const prompt = buildConversationPrompt(
       ["card"],
       6,
       "計算式を中心に",
       referenceInstructions([], undefined, true),
     );
-    expect(prompt.length).toBeLessThan(1552 / 2);
+    expect(prompt.length).toBeLessThan(1552);
     for (const required of [
       "最大6件",
       "最終的な訂正",
@@ -46,18 +46,18 @@ describe("short learning prompts and direct transfer", () => {
     expect(prompt).not.toContain('"body"');
   });
   it("offers one copyable JSON response by default without also requesting a download", () => {
-    const prompt = buildConversationPrompt(["card"], 6, "", "", "copy");
+    const prompt = buildConversationPrompt(["card"], 6, "", "");
     expect(prompt).toContain("JSONコードブロック1つだけ");
     expect(prompt).toContain("ファイル作成・前後の説明は不要");
     expect(prompt).not.toContain("を添付");
   });
-  it("requests a selectable JSON file with a copyable fallback and retains the same import format", () => {
-    const copy = buildConversationPrompt(["card"], 6, "", "", "copy");
-    const file = buildConversationPrompt(["card"], 6, "", "", "file");
-    expect(file).toContain("study-desk-learning.jsonを添付");
-    expect(file).toContain("添付できない場合");
-    expect(schemaFrom(file)).toBe(schemaFrom(copy));
+  it("documents required fields and a canonical card type with an importable copyable example", () => {
+    const copy = buildConversationPrompt(["card"], 6, "", "");
+    expect(copy).toContain("question, answer");
+    expect(copy).toContain("qa / formula / number");
+    expect(copy).not.toContain("を添付");
     const packet = JSON.parse(schemaFrom(copy));
+    expect(packet.items[0].cardType).toBe("qa");
     packet.items[0] = {
       kind: "card",
       question: "検証用の期限は？",

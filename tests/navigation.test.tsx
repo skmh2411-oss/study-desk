@@ -282,6 +282,7 @@ describe("intentional navigation without changing learning data", () => {
   it("returns to the same note, search text, inner list offset and document offset", async () => {
     await notes();
     await render(<NotesHarness />);
+    await click(host.querySelector<HTMLButtonElement>('[aria-label="ノートの検索を開く"]')!);
     const search = host.querySelector<HTMLInputElement>(
       '[aria-label="ノートを検索"]',
     )!;
@@ -1339,4 +1340,168 @@ it("opens the timer with the task's subject and target while preserving task sta
   expect(field("科目").value).toBe(subject.id);
   expect(await db.timers.get("active")).toBeUndefined();
   expect((await db.records.get(task.id))?.completed).toBe(false);
+});
+describe("clipboard learning import", () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const setClipboard = (readText?: () => Promise<string>) =>
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: readText ? { readText } : undefined,
+    });
+  const preview = () =>
+    host.querySelector<HTMLElement>('[aria-label="GPT素材の保存前プレビュー"]');
+  const importClipboard = () => click(button("クリップボードから取り込む"));
+  const approve = () => click(preview()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+  const saveButton = () => button("確認した素材を一括保存");
+  const materials = JSON.stringify({
+    format: "study-desk-learning",
+    schemaVersion: 1,
+    items: [
+      { kind: "note", title: "架空の要点", body: "原則を整理する。" },
+      { kind: "card", question: "何を照合する？", answer: "原文", originalText: "原文を照合する。" },
+      { kind: "question", question: "原文を照合する。", answer: "○", choices: ["○", "×"], originalText: "原文を照合する。" },
+    ],
+  });
+
+  afterEach(() => {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("previews and saves all three kinds after approval and detects duplicates", async () => {
+    const readText = vi.fn().mockResolvedValue(" \uFEFF  ~~~~JSON\r\n" + materials + "\r\n~~~~   ");
+    setClipboard(readText);
+    await render(<ConversationTransfer entities={[]} onError={onError} />);
+    expect(readText).not.toHaveBeenCalled();
+    await importClipboard();
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(preview()?.textContent).toContain("追加 3件・重複 0件");
+    expect(saveButton().disabled).toBe(true);
+    expect(await db.records.count()).toBe(0);
+    expect(await db.outbox.count()).toBe(0);
+    await approve();
+    await click(saveButton());
+    const stored = await db.records.toArray();
+    expect(stored.map((record) => record.kind).sort()).toEqual(["card", "note", "question"]);
+    await importClipboard();
+    expect(preview()?.textContent).toContain("追加 0件・重複 3件");
+    expect(saveButton().disabled).toBe(true);
+    expect(await db.records.toArray()).toEqual(stored);
+  });
+
+  it("preserves saved records and the outbox when cancelling an approved preview", async () => {
+    await saveEntity({ kind: "note", title: "保存済みのノート", body: "保持する内容" });
+    const stored = await db.records.toArray();
+    const queue = await db.outbox.toArray();
+    setClipboard(vi.fn().mockResolvedValue(materials));
+    await render(<ConversationTransfer entities={[]} onError={onError} />);
+    await importClipboard();
+    await approve();
+    await click(button("保存を取りやめる"));
+    expect(preview()).toBeNull();
+    expect(await db.records.toArray()).toEqual(stored);
+    expect(await db.outbox.toArray()).toEqual(queue);
+    await click(button("選んだ素材の保存前プレビュー"));
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("requires explicit acknowledgement before saving a card without source text", async () => {
+    setClipboard(vi.fn().mockResolvedValue(JSON.stringify({
+      items: [{ kind: "card", question: "用語は？", answer: "例" }],
+    })));
+    await render(<ConversationTransfer entities={[]} onError={onError} />);
+    await importClipboard();
+    expect(preview()?.textContent).toContain("追加 1件");
+    await approve();
+    expect(saveButton().disabled).toBe(true);
+    expect(await db.records.count()).toBe(0);
+    const acknowledgement = Array.from(host.querySelectorAll("label")).find(
+      (label) => label.textContent?.includes("原文がない素材を出典未確認として取り込む"),
+    );
+    await click(acknowledgement!.querySelector("input")!);
+    expect(saveButton().disabled).toBe(true);
+    await approve();
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it.each([
+    ["empty", "  ", "テキストがありません"],
+    ["invalid", "{bad json", "JSONを解析できません"],
+    ["non-JSON", "問題,解答\n質問,回答", "JSON全体をコピー"],
+    ["unsupported schema", '{"format":"study-desk-learning","schemaVersion":999,"items":[]}', "schemaVersion"],
+  ])("rejects %s clipboard content without saving", async (_label, content, error) => {
+    setClipboard(vi.fn().mockResolvedValue(content));
+    await render(<ConversationTransfer entities={[]} onError={onError} />);
+    await importClipboard();
+    const feedback = host.querySelector('[role="alert"]')?.textContent;
+    expect(feedback).toContain(error);
+    expect(feedback).toContain("手動で貼り付け");
+    expect(preview()).toBeNull();
+    expect(await db.records.count()).toBe(0);
+  });
+
+  it.each(["denied", "unavailable"])("keeps manual paste when the clipboard is %s", async (mode) => {
+    setClipboard(mode === "denied"
+      ? vi.fn().mockRejectedValue(new DOMException("Denied", "NotAllowedError"))
+      : undefined);
+    await render(<ConversationTransfer entities={[]} onError={onError} />);
+    await importClipboard();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("手動で貼り付け");
+    expect(preview()).toBeNull();
+    await change(field("GPTからの返答・学習素材"), packet);
+    await click(button("貼り付けた内容を読み込む"));
+    await click(button("選んだ素材の保存前プレビュー"));
+    expect(preview()?.textContent).toContain("追加 1件");
+    expect(await db.records.count()).toBe(0);
+  });
+});
+describe("compact notes list", () => {
+  const rows = () => [...host.querySelectorAll<HTMLButtonElement>(".note-list")];
+  const reader = () => host.querySelector('[aria-label="選択したノート"]');
+
+  it("searches title, body, and tags only while the search field is open", async () => {
+    await saveEntity({ kind: "note", title: "見出し検索", body: "一般本文", tags: ["一般タグ"] });
+    await saveEntity({ kind: "note", title: "別の資料", body: "本文検索", tags: ["タグ検索"] });
+    await render(<NotesHarness />);
+    const search = host.querySelector<HTMLInputElement>('[aria-label="ノートを検索"]')!;
+    expect(search.closest(".notes-search")?.hasAttribute("hidden")).toBe(true);
+    const toggle = host.querySelector<HTMLButtonElement>(".notes-search-toggle")!;
+    await click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(search);
+    for (const [term, title] of [["見出し検索", "見出し検索"], ["本文検索", "別の資料"], ["タグ検索", "別の資料"]]) {
+      await change(search, term);
+      expect(rows().map((row) => row.textContent)).toEqual([title]);
+    }
+    await click(toggle);
+    expect(search.closest(".notes-search")?.hasAttribute("hidden")).toBe(true);
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("keeps 110 titles collapsed initially and renders only the open note's Markdown", async () => {
+    const notes = Array.from({ length: 110 }, (_, index) => ({
+      kind: "note" as const, id: `list-${index}`, title: `資料${index}`,
+      body: index === 0
+        ? "長文の本文\n\n|項目|値|\n|---|---|\n|長い項目|計測|\n\n$\\frac{1}{2}$\n\n" + "確認用の長い段落。".repeat(300)
+        : `折りたたまれた本文${index}`,
+      tags: [], version: 1, createdAt: "2026-12-01", updatedAt: "2026-12-01",
+    }));
+    await render(<NotesView entities={notes} onError={onError} />);
+    expect(rows()).toHaveLength(110);
+    expect(rows().every((row) => row.getAttribute("aria-expanded") === "false")).toBe(true);
+    expect(reader()).toBeNull();
+    const first = rows()[0];
+    const last = rows()[109];
+    await click(first);
+    expect(reader()?.querySelector("table")).not.toBeNull();
+    expect(reader()?.querySelector(".katex")).not.toBeNull();
+    expect(reader()?.textContent).toContain("確認用の長い段落");
+    expect(first.getAttribute("aria-expanded")).toBe("true");
+    await click(last);
+    expect(first.getAttribute("aria-expanded")).toBe("false");
+    expect(reader()?.textContent).toContain("折りたたまれた本文109");
+    expect(reader()?.querySelector("table")).toBeNull();
+    await click(last);
+    expect(reader()).toBeNull();
+    expect(document.activeElement).toBe(last);
+  });
 });
