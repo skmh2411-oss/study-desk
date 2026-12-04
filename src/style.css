@@ -1478,33 +1478,8 @@ main {
 .app-error button {
   min-height: 44px;
 }
-@media (min-width: 651px) {
-  .notes-layout > .notes-list {
-    max-height: min(72vh, 760px);
-    overflow: auto;
-    align-content: start;
-  }
-}
 .learning-layout > .stack {
   gap: 12px;
-}
-.note-list {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  text-align: left;
-  gap: 12px;
-  margin: 0;
-  min-height: 120px;
-}
-.note-list.selected {
-  border-color: var(--accent);
-  background: var(--tint);
-}
-.note-list > small {
-  font-size: 0.7rem;
-  color: var(--muted);
 }
 .search {
   display: flex;
@@ -1565,15 +1540,6 @@ details pre {
   }
 }
 @media (max-width: 650px) {
-  .notes-view.has-note > .notes-heading,
-  .notes-view.has-note > .notes-search,
-  .notes-view.has-note .notes-list,
-  .notes-view:not(.has-note) .note-detail {
-    display: none;
-  }
-  .notes-view.has-note .notes-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .learning-layout {
     grid-template-columns: 1fr;
   }
@@ -1752,7 +1718,7 @@ legend {
 .home-actions button { min-width: 0; flex-wrap: wrap; padding: 14px 10px; }
 .consultation-compact { margin-bottom: 20px; }
 .consultation-compact > button { width: 100%; justify-content: space-between; }
-.metric > .muted, .note-list > small { font-size: 0.8125rem; }
+.metric > .muted { font-size: 0.8125rem; }
 .markdown, .card-answer { min-width: 0; max-width: 100%; }
 .markdown-table-scroll {
   max-width: 100%;
@@ -1866,3 +1832,67 @@ legend {
 
 .chart-month-controls { display: flex; align-items: center; gap: 4px; max-width: 100%; }
 .chart-month-controls input { flex: 1; }
+
+.notes-view {
+  gap: 8px;
+}
+.notes-view [hidden] {
+  display: none;
+}
+.notes-view .notes-heading {
+  gap: 8px;
+}
+.notes-heading h2 {
+  margin: 0 auto 0 0;
+}
+.notes-heading button {
+  min-height: 44px;
+}
+.notes-search input {
+  width: 100%;
+}
+.notes-list {
+  min-width: 0;
+}
+.note-row + .note-row {
+  border-top: 1px solid var(--line);
+}
+.note-list {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+.note-list > strong {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: .925rem;
+  line-height: 1.18;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.note-list[aria-expanded="true"] {
+  background: var(--tint);
+}
+.note-list[aria-expanded="true"] > svg:first-child {
+  transform: rotate(90deg);
+}
+.note-detail {
+  width: 100%;
+  min-width: 0;
+}
+.note-row > .note-detail {
+  padding-inline: clamp(6px, 2vw, 16px);
+  border-inline: 0;
+  border-radius: 0;
+}

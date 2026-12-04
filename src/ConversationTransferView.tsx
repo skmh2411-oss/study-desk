@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { revealElement, useActionFocus, useRevealOnChange } from "./navigation";
 import { db, getPreferences, setPreferences } from "./db";
-import { decodeLearningBytes, type LearningDelivery } from "./learningFormats";
+import { decodeLearningBytes } from "./learningFormats";
 import { type ImportPreview } from "./exchange";
 import { SafeMarkdown } from "./Learning";
 import { referenceInstructions, citationSiteStatus } from "./references";
@@ -31,7 +31,6 @@ export function ConversationTransfer({
     "question",
     "note",
   ]);
-  const [delivery, setDelivery] = useState<LearningDelivery>("copy");
   const [count, setCount] = useState(20),
     [detail, setDetail] = useState("");
   const [prompt, setPrompt] = useState(""),
@@ -54,18 +53,13 @@ export function ConversationTransfer({
     if (!scopeTouched.current && preferences)
       setScope(resolveLearningScope(entities, preferences.lastLearningScope));
   }, [preferences, entities]);
-  useEffect(() => {
-    if (inputError || readStatus) {
-      const candidates = candidatesRef.current;
-      revealElement(inputError || candidates?.disabled ? inputFeedback.current : candidates || inputFeedback.current);
-    }
-  }, [inputError, readStatus]);
   const [drafts, setDrafts] = useState<MaterialDraft[]>([]),
     [preview, setPreview] = useState<ImportPreview | null>(null);
+
   useRevealOnChange(preview, previewRef);
   const [preparedScope, setPreparedScope] = useState<TransferScope | null>(
       null,
-    ),
+                    ),
     [preparedGeneration, setPreparedGeneration] = useState(-1);
   const [scope, setScope] = useState<TransferScope>({
     targetId: "",
@@ -77,6 +71,12 @@ export function ConversationTransfer({
   const [approved, setApproved] = useState(false),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (busy || (!inputError && (!readStatus || preview))) return;
+    revealElement(
+      inputError ? inputFeedback.current : candidatesRef.current || inputFeedback.current,
+    );
+  }, [busy, inputError, readStatus, preview]);
   useEffect(() => {
     if (actionError || message) {
       actionFeedback.current?.focus({ preventScroll: true });
@@ -101,10 +101,12 @@ export function ConversationTransfer({
   useEffect(() => {
     invalidate();
   }, [destinationSignature]);
+  const missing = missingEvidenceCount(drafts);
   const currentPreview =
     !!preview &&
     !!preparedScope &&
     !inputError &&
+    (missing === 0 || missingApproved) &&
     preparedGeneration === generation.current &&
     JSON.stringify(preparedScope) === JSON.stringify(scope) &&
     JSON.stringify(scope) === JSON.stringify(resolvedScope);
@@ -112,7 +114,6 @@ export function ConversationTransfer({
     kinds,
     count,
     detail,
-    delivery,
     rules: referenceInstructions(sites, scope.targetId, true),
   });
   const [generatedSignature, setGeneratedSignature] = useState("");
@@ -156,7 +157,7 @@ export function ConversationTransfer({
         d.record.id === id
           ? { ...d, record: { ...d.record, [key]: value } }
           : d,
-      ),
+                    ),
     );
     invalidate();
   };
@@ -166,38 +167,69 @@ export function ConversationTransfer({
       Number(d.record.importance) >= minImportance,
   );
   const selected = drafts.filter((d) => d.selected);
-  const missing = missingEvidenceCount(drafts);
-  const decode = (input: string, name: string) => {
-    try {
-      invalidate();
-      setInputError("");
-      const result = parseLearningInput(input, name, asNote);
-      const next = result.drafts;
-      if (
-        drafts.length &&
-        !confirm(
-          "現在の取り込み候補を作り直しますか？保存済みデータは変更しません。",
-        )
+  const decode = (input: string, name: string, fromClipboard = false) => {
+    setInputError("");
+    const result = parseLearningInput(input, name, !fromClipboard && asNote);
+    const next = result.drafts;
+    if (
+      drafts.length &&
+      !confirm(
+        "現在の取り込み候補を作り直しますか？保存済みデータは変更しません。",
       )
-        return;
-      setRaw(input);
-      setFileName(name);
-      setDrafts(next);
-      invalidate();
-      setFilter("all");
-      setMinImportance(1);
-      setReadStatus(
-        `${name || "貼り付けた内容"}：${result.formatLabel}として${next.length}件を読み込みました。下の候補を確認してください。まだ保存していません。`,
-      );
-    } catch (e) {
-      reportError(e, "input");
-    }
+    ) return;
+    setRaw(input);
+    setFileName(fromClipboard ? "" : name);
+    if (fromClipboard) setAsNote(false);
+    setDrafts(next);
+    setFilter("all");
+    setMinImportance(1);
+    setReadStatus(
+      `${fromClipboard ? "クリップボード" : name || "貼り付けた内容"}：${result.formatLabel}として${next.length}件を読み込みました。下の候補を確認してください。まだ保存していません。`,
+    );
+    return next;
   };
+
+  const preparePreview = async (
+    next: MaterialDraft[],
+    allowMissingEvidence: boolean,
+  ) => {
+    const token = generation.current;
+    if (JSON.stringify(scope) !== JSON.stringify(resolvedScope))
+      throw new Error(
+        "保存先が変更・削除されています。保存先を選び直してください。",
+      );
+    const result = await previewLearningImport(next, scope, allowMissingEvidence);
+    if (token !== generation.current) return;
+    setPreview(result);
+    setPreparedScope({ ...scope });
+    setPreparedGeneration(token);
+    setApproved(false);
+  };
+
+  const importClipboard = () =>
+    void work(async () => {
+      const token = generation.current;
+      const clipboard = navigator.clipboard;
+      if (typeof clipboard?.readText !== "function")
+        throw new Error("この環境ではクリップボードを直接読み込めません。");
+      let input: string;
+      try {
+        // Safari requires readText to start during the button's user gesture.
+        input = await clipboard.readText();
+      } catch {
+        throw new Error("クリップボードを読み込めませんでした。貼り付けの許可を確認してください。");
+      }
+      if (token !== generation.current)
+        throw new Error("保存先が変わりました。もう一度取り込んでください。");
+      if (!input.trim()) throw new Error("クリップボードにテキストがありません。");
+      const next = decode(input, "学習素材.json", true);
+      if (next) await preparePreview(next, true);
+    }, "input");
   return (
     <section className="panel stack conversation-transfer">
       <h2>GPT会話から問題・ノートを取り込む</h2>
       <p>
-        会話を自動取得しません。依頼文を学習したGPTのチャットへ貼り付け、返答をファイルまたはコピーで戻します。画像の解析が必要なら、GPTのチャットで必要な画像を自分で添付してください。
+        依頼文を学習したGPTのチャットへ貼り付け、返答のJSONコードブロックをコピーします。画像の解析が必要なら、GPTのチャットで必要な画像を自分で添付してください。
       </p>
       <details open>
         <summary>1．学習したGPTの会話に貼る依頼文</summary>
@@ -247,19 +279,6 @@ export function ConversationTransfer({
               }}
             />
           </label>
-          <label className="field">
-            返答の受け取り方
-            <select
-              value={delivery}
-              onChange={(e) => {
-                setDelivery(e.target.value as LearningDelivery);
-                setPromptApproved(false);
-              }}
-            >
-              <option value="copy">コピー用JSON（おすすめ）</option>
-              <option value="file">JSONファイル（開かずに取り込み）</option>
-            </select>
-          </label>
           <button
             type="button"
             className="secondary"
@@ -271,7 +290,6 @@ export function ConversationTransfer({
                     count,
                     detail,
                     referenceInstructions(sites, scope.targetId, true),
-                    delivery,
                   ),
                 );
                 setGeneratedSignature(promptSignature);
@@ -359,8 +377,15 @@ export function ConversationTransfer({
         >
           ファイルを選んで取り込む
         </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={importClipboard}
+        >
+          クリップボードから取り込む
+        </button>
         <p className="notice">
-          ファイルの中身を開いてコピーする必要はありません。GPTの添付JSONを保存し、このボタンで選ぶと読み込めます。コピー用の返答なら、JSONコードブロックをコピーして下へ貼り付けます。
+          GPTの返答をコピーして「クリップボードから取り込む」を押してください。端末に貼り付けの確認が出たら許可してください。添付JSONは保存してファイルを選ぶこともできます。
         </p>
         <p className="muted">
           JSON（従来のカード用形式・front/backにも対応）・CSV・TSV・TXT・Markdownを自動判別します。ファイルは5MB・内容は50万文字・素材は100件まで。ファイルがなくても下へ貼り付けて取り込めます。
@@ -401,14 +426,14 @@ export function ConversationTransfer({
           type="button"
           className="secondary"
           disabled={!raw.trim()}
-          onClick={() => decode(raw, fileName)}
+          onClick={() => void work(async () => { decode(raw, fileName); }, "input")}
         >
           貼り付けた内容を読み込む
         </button>
         <div ref={inputFeedback} tabIndex={-1} className="transfer-feedback">
           {inputError && (
             <p role="alert" className="error">
-              読み込めませんでした：{inputError}
+              読み込めませんでした：{inputError} 「GPTからの返答・学習素材」欄に手動で貼り付けるか、JSONファイルを選んでください。
             </p>
           )}
           {readStatus && (
@@ -590,7 +615,7 @@ export function ConversationTransfer({
                           x.record.id === r.id
                             ? { ...x, selected: e.target.checked }
                             : x,
-                        ),
+                    ),
                       );
                       invalidate();
                     }}
@@ -727,7 +752,6 @@ export function ConversationTransfer({
                   checked={missingApproved}
                   onChange={(e) => {
                     setMissingApproved(e.target.checked);
-                    setPreview(null);
                     setApproved(false);
                   }}
                 />
@@ -744,24 +768,7 @@ export function ConversationTransfer({
               (missing > 0 && !missingApproved)
             }
             onClick={() =>
-              void work(async () => {
-                const token = generation.current;
-                if (JSON.stringify(scope) !== JSON.stringify(resolvedScope))
-                  throw new Error(
-                    "保存先が変更・削除されています。保存先を選び直してください。",
-                  );
-                const result = await previewLearningImport(
-                  drafts,
-                  scope,
-                  missingApproved,
-                );
-                if (token === generation.current) {
-                  setPreview(result);
-                  setPreparedScope({ ...scope });
-                  setPreparedGeneration(token);
-                  setApproved(false);
-                }
-              })
+              void work(() => preparePreview(drafts, missingApproved))
             }
           >
             選んだ素材の保存前プレビュー
@@ -791,6 +798,9 @@ export function ConversationTransfer({
             {entities.find((e) => e.id === preparedScope?.unitId)?.title ||
               "未分類"}
           </p>
+          {missing > 0 && !missingApproved && (
+            <p>保存するには、候補欄で原文のない素材の扱いを確認してください。</p>
+          )}
           {preview.warnings.map((w, i) => (
             <p key={i}>{w}</p>
           ))}
@@ -831,6 +841,7 @@ export function ConversationTransfer({
                 setDrafts([]);
                 setRaw("");
                 setFileName("");
+                setReadStatus("");
                 setApproved(false);
                 setMessage(
                   `${result.added}件を保存しました。${result.skipped}件は重複・競合のため追加していません。ノート・暗記・ホームの演習から利用できます。`,
@@ -839,6 +850,9 @@ export function ConversationTransfer({
             }
           >
             確認した素材を一括保存
+          </button>
+          <button type="button" className="secondary" disabled={busy} onClick={invalidate}>
+            保存を取りやめる
           </button>
         </section>
       )}

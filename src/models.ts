@@ -83,7 +83,8 @@ export interface Note extends Entity, LearningSourceMetadata {
   source: string;
   verifiedOn: string;
 }
-export type CardType = "qa" | "formula" | "number";
+export const cardTypes = ["qa", "formula", "number"] as const;
+export type CardType = (typeof cardTypes)[number];
 export type SourceStatus = "extracted" | "unverified" | "verified";
 export interface Citation {
   url: string;

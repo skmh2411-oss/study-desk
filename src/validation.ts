@@ -1,6 +1,7 @@
 import { createEmptyCard, type Card } from "ts-fsrs";
 import { normalizeCitation, normalizeReferenceUrl } from "./references";
 import {
+  cardTypes,
   defaultPreferences,
   localDate,
   type Entity,
@@ -255,7 +256,7 @@ export function normalizeEntity(raw: unknown): Entity {
       if (raw.tags !== undefined) r.tags = strings(raw.tags, "tags");
     }
     if (raw.cardType !== undefined) {
-      if (!["qa", "formula", "number"].includes(String(raw.cardType)))
+      if (!cardTypes.some((type) => type === raw.cardType))
         fail("cardType");
       r.cardType = raw.cardType;
     }

@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Brain,
   ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { db, saveEntity, trashEntity } from "./db";
 import { SourceDetails } from "./SourceDetails";
@@ -255,10 +256,15 @@ export function NotesView({
   registerLeave?: (guard: (() => Promise<boolean>) | null) => void;
 }) {
   const [query, setQuery] = useState(""),
+    [searchOpen, setSearchOpen] = useState(false),
     [selected, setSelected] = useState<string | null>(null),
     [draft, setDraft] = useState<Partial<Note> | null>(null),
     [status, setStatus] = useState(""),
     [template, setTemplate] = useState("free");
+  const searchId = useId();
+  const detailId = useId();
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
   const [noteCard, setNoteCard] = useState<Partial<Flashcard> | null>(null);
   const [noteCardBusy, setNoteCardBusy] = useState(false);
   const noteCardLock = useRef(false);
@@ -274,6 +280,13 @@ export function NotesView({
     generation = useRef(0);
   const [recoveries, setRecoveries] = useState(recoverableNotes);
   const notes = active(entities, "note") as Note[];
+  const searchTerm = query.trim().toLowerCase();
+  const visibleNotes = notes
+    .filter((note) => [note.title, note.body, ...note.tags].some(
+      (text) => text.toLowerCase().includes(searchTerm),
+    ))
+    .sort((a, b) => Number(b.bookmark) - Number(a.bookmark) ||
+      b.updatedAt.localeCompare(a.updatedAt));
   const selectedNote = notes.find((n) => n.id === selected);
   const viewing = draft || selectedNote;
   const [detailRef, showDetail] = useActionFocus<HTMLDivElement>();
@@ -365,6 +378,10 @@ export function NotesView({
     showDetail();
   };
   const open = async (id: string, trigger?: HTMLElement) => {
+    if (id === selected) {
+      await close();
+      return;
+    }
     if (!(await canLeave())) return;
     origin.capture(trigger);
     setDraft(null);
@@ -486,6 +503,229 @@ export function NotesView({
     if (!draft?.body || window.confirm("テンプレートで本文を置き換えますか？"))
       update({ body: text[type] });
   };
+  const detail = viewing ? (
+    <div
+      className="panel stack note-detail view-focus"
+      id={detailId}
+      ref={detailRef}
+      tabIndex={-1}
+      role="region"
+      aria-label="選択したノート"
+    >
+          <button
+            className="text-button note-back"
+            onClick={() => void close()}
+          >
+            <ChevronLeft size={18} />
+            ノート一覧に戻る
+          </button>
+          {draft && <h2>ノートを編集</h2>}
+          <div className="row">
+            <span className="badge">
+              {draft ? "自動保存モード" : "ノート"}
+            </span>
+            <div className="row">
+              {!draft && <button onClick={edit}>編集する</button>}
+              <button
+                disabled={noteCardBusy}
+                onClick={() => void makeCard(viewing)}
+              >
+                カードにする
+              </button>
+              <button
+                className="danger"
+                disabled={noteCardBusy}
+                onClick={async () => {
+                  if (!(await canLeave())) return;
+                  if (
+                    window.confirm("このノートをゴミ箱に移動しますか？")
+                  ) {
+                    await queue.current;
+                    try {
+                      await trashEntity(viewing.id!);
+                      setSelected(null);
+                      setDraft(null);
+                      origin.restore();
+                    } catch (e) {
+                      onError(e);
+                    }
+                  }
+                }}
+              >
+                ゴミ箱
+              </button>
+            </div>
+          </div>
+          {draft ? (
+            <>
+              <Field title="タイトル">
+                <input
+                  value={draft.title || ""}
+                  onChange={(e) => update({ title: e.target.value })}
+                />
+              </Field>
+              <Classification
+                entities={entities}
+                value={draft}
+                onChange={update}
+              />
+              <div className="grid">
+                <Field title="種類">
+                  <select
+                    value={template}
+                    onChange={(e) => applyTemplate(e.target.value)}
+                  >
+                    <option value="free">自由ノート</option>
+                    <option value="summary">要点まとめ</option>
+                    <option value="comparison">比較表</option>
+                    <option value="formula">計算公式</option>
+                    <option value="exception">原則・例外・ひっかけ</option>
+                  </select>
+                </Field>
+                <Field title="タグ（カンマ区切り）">
+                  <input
+                    key={draft.id || "new-note-tags"}
+                    defaultValue={(draft.tags || []).join(",")}
+                    onBlur={(e) => update({ tags: tags(e.target.value) })}
+                  />
+                </Field>
+                <Field title="重要度">
+                  <select
+                    value={draft.importance}
+                    onChange={(e) =>
+                      update({ importance: +e.target.value })
+                    }
+                  >
+                    {[1, 2, 3, 4, 5].map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <Field title="本文 · Markdown / 数式対応">
+                <textarea
+                  className="editor"
+                  value={draft.body || ""}
+                  onChange={(e) => update({ body: e.target.value })}
+                />
+              </Field>
+              <div className="grid">
+                <Field title="出典">
+                  <input
+                    value={draft.source || ""}
+                    onChange={(e) => update({ source: e.target.value })}
+                  />
+                </Field>
+                <Field title="確認日">
+                  <input
+                    type="date"
+                    value={draft.verifiedOn || ""}
+                    onChange={(e) => update({ verifiedOn: e.target.value })}
+                  />
+                </Field>
+              </div>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={!!draft.bookmark}
+                  onChange={(e) => update({ bookmark: e.target.checked })}
+                />
+                ブックマーク
+              </label>
+              <p className="muted" role="status">
+                {status}
+              </p>
+              <h3>プレビュー</h3>
+              <SafeMarkdown>
+                {draft.body || "本文を入力するとここに表示します。"}
+              </SafeMarkdown>
+            </>
+          ) : (
+            <>
+              <SafeMarkdown>{selectedNote?.body || ""}</SafeMarkdown>
+              {selectedNote?.originalText && (
+                <details>
+                  <summary>根拠の原文（未確認）</summary>
+                  <pre className="bulk-original">
+                    {String(selectedNote.originalText)}
+                  </pre>
+                </details>
+              )}
+              <p className="muted">
+                出典：{selectedNote?.source || "未登録"} / 確認日：
+                {selectedNote?.verifiedOn || "未登録"}
+              </p>
+            </>
+          )}
+          {noteCard && (
+            <div
+              className="panel stack view-focus"
+              ref={noteCardRef}
+              tabIndex={-1}
+              aria-label="ノートからカードの下書き"
+            >
+              <h3>カードの下書き</h3>
+              <p className="muted">
+                1枚につき1つの論点。本文を選択して開くと解答欄に入ります。保存前に内容を確認してください。
+              </p>
+              <Field title="カードの問題">
+                <textarea
+                  disabled={noteCardBusy}
+                  value={noteCard.question || ""}
+                  onChange={(e) =>
+                    setNoteCard({ ...noteCard, question: e.target.value })
+                  }
+                />
+              </Field>
+              <Field title="カードの解答">
+                <textarea
+                  disabled={noteCardBusy}
+                  value={noteCard.answer || ""}
+                  onChange={(e) =>
+                    setNoteCard({ ...noteCard, answer: e.target.value })
+                  }
+                />
+              </Field>
+              <div className="row">
+                <button
+                  className="primary"
+                  disabled={noteCardBusy}
+                  onClick={() => void saveNoteCard()}
+                >
+                  確認してカードを保存
+                </button>
+                <button
+                  disabled={noteCardBusy}
+                  onClick={() => {
+                    if (
+                      (!noteCard.question && !noteCard.answer) ||
+                      window.confirm(
+                        "カードの下書きを閉じますか？未保存の入力は残りません。",
+                      )
+                    )
+                      setNoteCard(null);
+                  }}
+                >
+                  下書きを閉じる
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="row">
+            {asCards(entities)
+              .filter((c) => c.noteId === viewing.id)
+              .map((c) => (
+                <span className="badge" key={c.id}>
+                  関連カード：{c.question.slice(0, 30)}
+                </span>
+              ))}
+          </div>
+          {!draft && status && <p role="status">{status}</p>}
+          <button className="secondary" onClick={() => void close()}>
+            一覧に戻る
+          </button>
+    </div>
+  ) : null;
   return (
     <div className={`stack notes-view${viewing ? " has-note" : ""}`}>
       {recoveries.length > 0 && (
@@ -537,300 +777,69 @@ export function NotesView({
           ))}
         </div>
       )}
-      <div className="row notes-heading">
-        <div>
-          <h2>ノート</h2>
-        </div>
+      <div className="notes-heading row" hidden={!!draft}>
+        <h2>ノート</h2>
         <button
-          className="primary"
+          className="secondary"
           data-focus-key="note-new"
           onClick={(e) => void create(e.currentTarget)}
         >
-          <Plus size={18} />
-          新規ノート
+          <Plus size={18} /> 新規ノート
+        </button>
+        <button
+          className="icon-button notes-search-toggle"
+          type="button"
+          aria-label={searchOpen ? "ノートの検索を閉じる" : "ノートの検索を開く"}
+          aria-expanded={searchOpen}
+          aria-controls={searchId}
+          onClick={() => {
+            if (searchOpen) {
+              setQuery("");
+              setSearchOpen(false);
+            } else {
+              setSearchOpen(true);
+            }
+          }}
+        >
+          <Search size={20} aria-hidden="true" />
         </button>
       </div>
-      <div className="panel notes-search">
-        <label className="search">
-          <Search size={18} />
-          <input
-            aria-label="ノートを検索"
-            placeholder="タイトル・本文・タグを検索"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
+      <div id={searchId} className="notes-search" hidden={!searchOpen || !!draft}>
+        <input
+          ref={searchInput}
+          type="search"
+          aria-label="ノートを検索"
+          placeholder="タイトル・本文・タグを検索"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
       </div>
-      <div className="learning-layout notes-layout">
-        <div className="stack notes-list" aria-label="ノート一覧">
-          {notes
-            .filter((n) =>
-              (n.title + n.body + n.tags.join(" "))
-                .toLowerCase()
-                .includes(query.toLowerCase()),
-            )
-            .sort(
-              (a, b) =>
-                Number(b.bookmark) - Number(a.bookmark) ||
-                b.updatedAt.localeCompare(a.updatedAt),
-            )
-            .map((n) => (
+      <div className="notes-list" aria-label="ノート一覧" hidden={!!draft}>
+        {visibleNotes.map((note) => {
+          const expanded = selected === note.id && !draft;
+          return (
+            <div className="note-row" key={note.id}>
               <button
-                key={n.id}
-                data-focus-key={`note:${n.id}`}
-                className={`panel note-list ${selected === n.id ? "selected" : ""}`}
-                onClick={(e) => void open(n.id, e.currentTarget)}
+                type="button"
+                data-focus-key={`note:${note.id}`}
+                className="note-list"
+                aria-expanded={expanded}
+                aria-controls={expanded ? detailId : undefined}
+                onClick={(e) => void open(note.id, e.currentTarget)}
               >
-                <span className="row">
-                  <strong>{n.title}</strong>
-                  {n.bookmark && <Star size={16} />}
-                </span>
-                <span className="muted">
-                  {n.body.replace(/[#*|]/g, "").slice(0, 76) || "本文なし"}
-                </span>
-                <small>
-                  {n.tags.join(" · ")}　{n.updatedAt.slice(0, 10)}
-                </small>
+                <ChevronRight size={16} aria-hidden="true" />
+                <strong>{note.title}</strong>
+                {note.bookmark && <Star size={14} aria-label="ブックマーク済み" />}
               </button>
-            ))}
-          {!notes.length && (
-            <div className="panel empty">
-              <BookOpen />
-              <h3>ノートがありません</h3>
-              <p>「新規ノート」から作成できます。</p>
+              {expanded && detail}
             </div>
-          )}
-        </div>
-        <div
-          className="panel stack note-detail view-focus"
-          ref={detailRef}
-          tabIndex={-1}
-          role="region"
-          aria-label="選択したノート"
-        >
-          {viewing ? (
-            <>
-              <button
-                className="text-button note-back"
-                onClick={() => void close()}
-              >
-                <ChevronLeft size={18} />
-                ノート一覧に戻る
-              </button>
-              <h2>{draft ? "ノートを編集" : selectedNote?.title}</h2>
-              <div className="row">
-                <span className="badge">
-                  {draft ? "自動保存モード" : "ノート"}
-                </span>
-                <div className="row">
-                  {!draft && <button onClick={edit}>編集する</button>}
-                  <button
-                    disabled={noteCardBusy}
-                    onClick={() => void makeCard(viewing)}
-                  >
-                    カードにする
-                  </button>
-                  <button
-                    className="danger"
-                    disabled={noteCardBusy}
-                    onClick={async () => {
-                      if (!(await canLeave())) return;
-                      if (
-                        window.confirm("このノートをゴミ箱に移動しますか？")
-                      ) {
-                        await queue.current;
-                        try {
-                          await trashEntity(viewing.id!);
-                          setSelected(null);
-                          setDraft(null);
-                          origin.restore();
-                        } catch (e) {
-                          onError(e);
-                        }
-                      }
-                    }}
-                  >
-                    ゴミ箱
-                  </button>
-                </div>
-              </div>
-              {draft ? (
-                <>
-                  <Field title="タイトル">
-                    <input
-                      value={draft.title || ""}
-                      onChange={(e) => update({ title: e.target.value })}
-                    />
-                  </Field>
-                  <Classification
-                    entities={entities}
-                    value={draft}
-                    onChange={update}
-                  />
-                  <div className="grid">
-                    <Field title="種類">
-                      <select
-                        value={template}
-                        onChange={(e) => applyTemplate(e.target.value)}
-                      >
-                        <option value="free">自由ノート</option>
-                        <option value="summary">要点まとめ</option>
-                        <option value="comparison">比較表</option>
-                        <option value="formula">計算公式</option>
-                        <option value="exception">原則・例外・ひっかけ</option>
-                      </select>
-                    </Field>
-                    <Field title="タグ（カンマ区切り）">
-                      <input
-                        key={draft.id || "new-note-tags"}
-                        defaultValue={(draft.tags || []).join(",")}
-                        onBlur={(e) => update({ tags: tags(e.target.value) })}
-                      />
-                    </Field>
-                    <Field title="重要度">
-                      <select
-                        value={draft.importance}
-                        onChange={(e) =>
-                          update({ importance: +e.target.value })
-                        }
-                      >
-                        {[1, 2, 3, 4, 5].map((v) => (
-                          <option key={v}>{v}</option>
-                        ))}
-                      </select>
-                    </Field>
-                  </div>
-                  <Field title="本文 · Markdown / 数式対応">
-                    <textarea
-                      className="editor"
-                      value={draft.body || ""}
-                      onChange={(e) => update({ body: e.target.value })}
-                    />
-                  </Field>
-                  <div className="grid">
-                    <Field title="出典">
-                      <input
-                        value={draft.source || ""}
-                        onChange={(e) => update({ source: e.target.value })}
-                      />
-                    </Field>
-                    <Field title="確認日">
-                      <input
-                        type="date"
-                        value={draft.verifiedOn || ""}
-                        onChange={(e) => update({ verifiedOn: e.target.value })}
-                      />
-                    </Field>
-                  </div>
-                  <label className="row">
-                    <input
-                      type="checkbox"
-                      checked={!!draft.bookmark}
-                      onChange={(e) => update({ bookmark: e.target.checked })}
-                    />
-                    ブックマーク
-                  </label>
-                  <p className="muted" role="status">
-                    {status}
-                  </p>
-                  <h3>プレビュー</h3>
-                  <SafeMarkdown>
-                    {draft.body || "本文を入力するとここに表示します。"}
-                  </SafeMarkdown>
-                </>
-              ) : (
-                <>
-                  <SafeMarkdown>{selectedNote?.body || ""}</SafeMarkdown>
-                  {selectedNote?.originalText && (
-                    <details>
-                      <summary>根拠の原文（未確認）</summary>
-                      <pre className="bulk-original">
-                        {String(selectedNote.originalText)}
-                      </pre>
-                    </details>
-                  )}
-                  <p className="muted">
-                    出典：{selectedNote?.source || "未登録"} / 確認日：
-                    {selectedNote?.verifiedOn || "未登録"}
-                  </p>
-                </>
-              )}
-              {noteCard && (
-                <div
-                  className="panel stack view-focus"
-                  ref={noteCardRef}
-                  tabIndex={-1}
-                  aria-label="ノートからカードの下書き"
-                >
-                  <h3>カードの下書き</h3>
-                  <p className="muted">
-                    1枚につき1つの論点。本文を選択して開くと解答欄に入ります。保存前に内容を確認してください。
-                  </p>
-                  <Field title="カードの問題">
-                    <textarea
-                      disabled={noteCardBusy}
-                      value={noteCard.question || ""}
-                      onChange={(e) =>
-                        setNoteCard({ ...noteCard, question: e.target.value })
-                      }
-                    />
-                  </Field>
-                  <Field title="カードの解答">
-                    <textarea
-                      disabled={noteCardBusy}
-                      value={noteCard.answer || ""}
-                      onChange={(e) =>
-                        setNoteCard({ ...noteCard, answer: e.target.value })
-                      }
-                    />
-                  </Field>
-                  <div className="row">
-                    <button
-                      className="primary"
-                      disabled={noteCardBusy}
-                      onClick={() => void saveNoteCard()}
-                    >
-                      確認してカードを保存
-                    </button>
-                    <button
-                      disabled={noteCardBusy}
-                      onClick={() => {
-                        if (
-                          (!noteCard.question && !noteCard.answer) ||
-                          window.confirm(
-                            "カードの下書きを閉じますか？未保存の入力は残りません。",
-                          )
-                        )
-                          setNoteCard(null);
-                      }}
-                    >
-                      下書きを閉じる
-                    </button>
-                  </div>
-                </div>
-              )}
-              <div className="row">
-                {asCards(entities)
-                  .filter((c) => c.noteId === viewing.id)
-                  .map((c) => (
-                    <span className="badge" key={c.id}>
-                      関連カード：{c.question.slice(0, 30)}
-                    </span>
-                  ))}
-              </div>
-              {!draft && status && <p role="status">{status}</p>}
-              <button className="secondary" onClick={() => void close()}>
-                一覧に戻る
-              </button>
-            </>
-          ) : (
-            <div className="empty">
-              <BookOpen />
-              <p>ノートを選択して読み返す</p>
-            </div>
-          )}
-        </div>
+          );
+        })}
+        {!visibleNotes.length && (
+          <p className="muted">{searchTerm ? "一致するノートはありません。" : "ノートがありません。"}</p>
+        )}
       </div>
+      {draft && detail}
     </div>
   );
 }

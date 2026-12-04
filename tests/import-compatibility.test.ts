@@ -316,3 +316,33 @@ describe("import compatibility and safety", () => {
     expect(prompt).not.toContain('"kind":"task"');
   });
 });
+
+describe("canonical learning format and legacy aliases", () => {
+  it("treats basic and qa as equivalent for both legacy and mixed version 1 JSON", () => {
+    const card = { question: "用語は？", answer: "例", originalText: "原文" };
+    const old = parseLearningPackage(JSON.stringify({
+      type: "flashcards", version: 1, cards: [{ front: card.question, back: card.answer, cardType: " BASIC " }],
+    }));
+    expect(old[0].record.cardType).toBe("qa");
+
+    const json = JSON.stringify({ format: "study-desk-learning", schemaVersion: 1, items: [
+      { kind: " CARD ", ...card, cardType: " QA " },
+      { kind: "note", title: "要点", body: "本文" },
+      { kind: "question", question: "原文を確認する。", choices: [" ○ ", "×"], answer: "○" },
+    ] });
+    const records = parseLearningPackage(" \uFEFF ~~~~JSON\r\n" + json + "\r\n~~~~  ").map((entry) => entry.record);
+    expect(records.map((record) => record.kind)).toEqual(["card", "note", "question"]);
+    expect(records[0].cardType).toBe(old[0].record.cardType);
+    expect(records[2].choices).toEqual(["○", "×"]);
+  });
+
+  it("pinpoints an invalid item, original value, accepted values, and correction", () => {
+    const input = JSON.stringify({ items: [
+      { kind: "note", title: "例", body: "本文" },
+      { kind: "card", question: "問い", answer: "答え", cardType: "unknown" },
+    ] });
+    expect(() => parseLearningPackage(input)).toThrow(/2件目.*cardType.*"unknown".*qa \/ formula \/ number.*修正/);
+    expect(() => parseLearningPackage(JSON.stringify({ items: [{ kind: "mystery" }] }))).toThrow(/1件目.*kind.*"mystery".*card.*question.*note.*修正/);
+    expect(() => parseLearningPackage(JSON.stringify({ items: [{ kind: "note", title: "例" }] }))).toThrow(/1件目.*body.*未指定.*空でない文字列.*修正/);
+  });
+});
