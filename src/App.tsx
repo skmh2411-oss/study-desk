@@ -272,7 +272,7 @@ export default function App() {
       <div className="workspace">
         <header className="topbar">
           <span className="breadcrumb">
-            マイワークスペース <ChevronRight size={14} />{" "}
+            学習スペース <ChevronRight size={14} />{" "}
             {settings ? "設定" : page}
           </span>
           <div className="row">
@@ -303,7 +303,7 @@ export default function App() {
             >
               <Settings size={20} />
             </button>
-            <span className="avatar">K</span>
+            <span className="avatar" aria-hidden="true"><BookOpen size={17} /></span>
           </div>
         </header>
         <main className="view-focus" ref={pageRef} tabIndex={-1}>
